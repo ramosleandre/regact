@@ -122,6 +122,7 @@ class ExperimentProtocol(ABC):
     exposes_environment: bool = True
     problem_helpers: bool = True  # write the problem's helper files (game constants) to the workdir
     resumable: bool = False  # can continue an interrupted task (config.resume)
+    extendable: bool = False  # can raise a resumed task's level cap (config.extend)
     command_script: str = "framework/control.py"
 
     async def __aenter__(self) -> ExperimentProtocol:
