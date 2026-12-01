@@ -468,8 +468,10 @@ def test_a_run_records_the_problems_main_metrics(make_rig, monkeypatch):
         lambda self, task, trace: {"steps_seen": len(trace), "other": 1},
     )
     c.persist()
-    recorded = json.loads((c.root / "status.json").read_text())["main_metrics"]
+    status = json.loads((c.root / "status.json").read_text())
+    recorded = status["main_metrics"]
     assert recorded == {"steps_seen": c.store.summary()["n_total_transitions"]}
+    assert status["trace_metrics"] == {**recorded, "other": 1}
     assert c.task_metrics() == recorded
 
 
@@ -498,6 +500,17 @@ def test_a_run_records_where_it_was_at_each_progress(make_rig, monkeypatch):
     assert all(p["env_actions"] == 2 * p["value"] for p in shown["points"])
     assert viewer.progress(c.output, c.problem, c.task, points)["points"] is points
 
+    # The problem's other readings are placed on the same axes, step by step of the trace.
+    trace = viewer.info_trace(c.output, c.problem)
+    assert "curves" not in viewer.progress(c.output, c.problem, c.task, points, trace)
+    monkeypatch.setattr(
+        type(c.problem), "progress_curves", lambda self, trace: {"now": [(1, 0), (len(trace), 3)]}
+    )
+    first, last = viewer.progress(c.output, c.problem, c.task, points, trace)["curves"]["now"]
+    assert (first["value"], first["env_actions"]) == (0, trace[0][0])
+    assert (last["value"], last["env_actions"]) == (3, trace[-1][0])
+    assert first["tool_calls"] <= last["tool_calls"] and first["seconds"] <= last["seconds"]
+
 
 @pytest.mark.parametrize("protocol_name", ["vanilla", "cwm"])
 def test_workers_without_an_os_sandbox_need_an_explicit_opt_in(protocol_name):
@@ -512,3 +525,119 @@ def test_workers_without_an_os_sandbox_need_an_explicit_opt_in(protocol_name):
     with pytest.raises(ValueError, match="allow_unisolated_workers"):
         build_protocol(config()).validate()
     build_protocol(config(allow_unisolated_workers=True)).validate()
+
+
+class SkippingNative(Native):
+    def step(self, a):
+        self.n += 1  # two per action: not what a CWM learned on Native predicts
+        return super().step(a)
+
+
+class HeldOutProblem(Problem):
+    def make_env(self, task):
+        return SkippingNative() if task == "held_skipping" else Native()
+
+    def evaluation_tasks(self, task):
+        return ["held_same", "held_skipping"]
+
+    def evaluation_max_actions(self):
+        return 2
+
+    def evaluation_trajectories(self, task):
+        return [("held_same", [1, 1, 1]), ("held_skipping", [1, 1])]
+
+    def evaluation_metrics(self, episodes):
+        return {"eval_actions": sum(e["actions"] for e in episodes)}
+
+
+@pytest.mark.parametrize("protocol", ["vanilla", "cwm"])
+def test_frozen_evaluation_plays_the_final_controller_on_held_out_tasks(make_rig, protocol):
+    c = make_rig(protocol, problem=HeldOutProblem())
+    exploration(c, (1,))
+    c.tool("RunController", {})
+    (c.workdir / "final_controller.py").write_text(
+        (c.workdir / "controller.py").read_text().replace("[1]", "[1, 1, 1]")
+    )
+    before = c.store.summary()
+    c.close("tool_call_limit")
+    result = json.loads((c.root / "evaluation.json").read_text())
+    assert result["controller"] == "final_controller.py"
+    same, skipping = result["episodes"]
+    assert (same["task"], same["actions"], same["stop_reason"]) == ("held_same", 2, "max_actions")
+    assert skipping["action_list"] == [1, 1]
+    if protocol == "cwm":  # an unexplained step rebuilds the State from the observation
+        assert (same["regrounded"], skipping["regrounded"]) == (0, 2)
+    status = json.loads((c.root / "status.json").read_text())
+    if protocol == "cwm":  # the CWM alone explains the three steps it learned, not the other two
+        assert [r["explained"] for r in result["model_replays"]] == [3, 0]
+        scores = status["evaluation"]
+        assert scores["eval_model_explained_rate"] == 0.6 and scores["eval_time_limit_stops"] == 0
+        assert scores["eval_no_model_bits_per_step"] > 0 and "eval_model_bits_per_step" not in scores
+    else:
+        assert status["evaluation"] == {"eval_actions": 4, "eval_time_limit_stops": 0}
+        assert result["model_replays"] == []
+    assert {k: status[k] for k in before} == before  # nothing recorded as experience
+
+
+def test_a_step_reached_through_an_impossible_choice_is_a_mismatch(make_rig, monkeypatch):
+    deterministic = model
+
+    def stochastic_model(root):
+        deterministic(root)
+        (root / "world_model/model_transition.py").write_text(
+            "from world_model.model_state import State\n"
+            "def step(s, a, choose):\n"
+            "    choose('k', {'one': 1.0})\n"
+            "    return State(s.n + 1)\n"
+        )
+
+    monkeypatch.setitem(globals(), "model", stochastic_model)
+    c = make_rig("cwm", stochastic=True)
+    package = c.workdir / "world_model"
+    (package / "model_explain.py").write_text("def explain(state, action, obs): return {'k': 'two'}\n")
+    result = c.tool("UpdateCodeWorldModel", {})
+    assert not result.get("accepted") and result.get("error_type") != "framework_failure", result
+    assert result["failures"] == {"prediction_mismatch": result["failures"]["prediction_mismatch"]}
+    note = result["counterexamples"][0]["explanation"]
+    assert note["choices_given_probability_0"] == ["k"]
+
+
+class UnseenNative(Native):
+    def step(self, a):
+        frame, *rest = super().step(a)
+        return [*frame[:-1], -1], *rest  # a frame the CWM cannot render
+
+
+def test_frozen_evaluation_keeps_the_state_a_cwm_cannot_rebuild(make_rig, monkeypatch):
+    held_out = lambda self, task: UnseenNative() if task.startswith("held") else Native()  # noqa: E731
+    monkeypatch.setattr(HeldOutProblem, "make_env", held_out)
+    c = make_rig("cwm", problem=HeldOutProblem())
+    exploration(c, (1,))
+    c.tool("RunController", {})
+    (c.workdir / "final_controller.py").write_text(
+        (c.workdir / "controller.py").read_text().replace("[1]", "[1, 1, 1]")
+    )
+    c.close("tool_call_limit")
+    episode = json.loads((c.root / "evaluation.json").read_text())["episodes"][0]
+    assert (episode["actions"], episode["stop_reason"]) == (2, "max_actions")
+    assert (episode["regrounded"], episode["ungrounded"]) == (2, 2)
+
+
+def test_frozen_evaluation_falls_back_and_skips_resumable_exits(make_rig):
+    c = make_rig("vanilla", problem=HeldOutProblem())
+    exploration(c, (1,))
+    c.tool("RunController", {})
+    (c.workdir / "final_controller.py").write_text("def get_controller(:\n")
+    c.close("walltime_limit")
+    result = json.loads((c.root / "evaluation.json").read_text())
+    assert result["controller"] == "last RunController call"
+    assert [e["stop_reason"] for e in result["episodes"]] == ["controller_done"] * 2
+
+    never_ran = make_rig("vanilla", problem=HeldOutProblem())
+    never_ran.close("tool_call_limit")
+    result = json.loads((never_ran.root / "evaluation.json").read_text())
+    assert [e["stop_reason"] for e in result["episodes"]] == ["no_controller"] * 2
+
+    interrupted = make_rig("vanilla", problem=HeldOutProblem())
+    interrupted.close("interrupted")
+    assert not (interrupted.root / "evaluation.json").exists()

@@ -46,6 +46,7 @@ from regact.protocols.cwm.store import (
 )
 from regact.protocols.cwm.validation import diagnostic_pointer
 from regact.protocols.cwm.worker import Worker, WorkerError
+from regact.protocols.managed.evaluation import SKIPPED_EXITS, evaluate
 from regact.protocols.managed.grants import GRANT_WAIT_LOGGED_SECONDS, CommandGrants
 from regact.protocols.managed.observation_text import observation_text
 from regact.protocols.managed.prompting import reset_commands
@@ -118,6 +119,8 @@ class ManagedCoordinator:
         self.milestones: list[dict[str, Any]] = []
         # Where the run was each time the problem's progress first reached a new value.
         self.progress: list[dict[str, Any]] | None = []
+        # Where the run was at each reset: the end of an episode on the run's x axes.
+        self.resets: list[dict[str, Any]] = []
         self.started: float | None = None  # monotonic start of the agent's work, resumes included
         self.terminal: str | None = None
         self.deadline = float("inf")
@@ -126,6 +129,7 @@ class ManagedCoordinator:
         self.accepted: dict[str, Any] | None = None
         self.latest: dict[str, Any] | None = None
         self.best: dict[str, Any] | None = None
+        self.evaluation: dict[str, Any] | None = None  # the frozen evaluation, once the task ended
         self.closed = False
         self.episode: int | None = None
         self.active_request: int | None = None
@@ -217,6 +221,7 @@ class ManagedCoordinator:
         saved = json.loads(status.read_text()) if status.exists() else {}
         self.initial_collection = saved.get("initial_collection")
         self.progress = saved.get("progress")  # None: recorded before this was tracked
+        self.resets = saved.get("resets", [])
         self.accepted = saved.get("accepted_cwm")
         self.latest, self.best = saved.get("latest_exploration"), saved.get("best_exploration")
         self.phase = self.store.last_phase() or self.initial_phase
@@ -226,19 +231,25 @@ class ManagedCoordinator:
     def after_restore(self) -> None:
         """Protocol state beyond the shared one (the accepted CWM)."""
 
-    def task_metrics(self) -> dict[str, Any]:
+    def trace_metrics(self) -> dict[str, Any]:
+        """Everything the problem derives from the task's real actions so far."""
+        return self.problem.derived_trace_metrics(
+            self.task, info_trace(self.store.db, self.problem.counts_as_action)
+        )
+
+    def task_metrics(self, trace: dict[str, Any] | None = None) -> dict[str, Any]:
         """The problem's main metrics over all the task's real actions so far."""
         return self.problem.main_scores(
             {
                 **(self.latest or {}).get("aggregate", {}),
-                **self.problem.derived_trace_metrics(
-                    self.task, info_trace(self.store.db, self.problem.counts_as_action)
-                ),
+                **(self.evaluation or {}).get("metrics", {}),
+                **(self.trace_metrics() if trace is None else trace),
             }
         )
 
     def persist(self) -> None:
-        metrics = self.task_metrics()
+        trace = self.trace_metrics()
+        metrics = self.task_metrics(trace)
         if self.context is not None:
             self.context.experiment.main_metrics = metrics
         atomic_json(
@@ -254,14 +265,17 @@ class ManagedCoordinator:
                 "initial_collection": self.initial_collection,
                 "milestones": self.milestones,
                 **({} if self.progress is None else {"progress": self.progress}),
+                "resets": self.resets,
                 **self.store.summary(),
                 **(
                     {"novel_prediction": novel_prediction(self.store.db)} if self.uses_model else {}
                 ),
                 "accepted_cwm": self.accepted,
                 "main_metrics": metrics,
+                "trace_metrics": trace,
                 "latest_exploration": self.latest,
                 "best_exploration": self.best,
+                **({"evaluation": self.evaluation["metrics"]} if self.evaluation else {}),
                 "config": dataclasses.asdict(self.options),
             },
         )
@@ -377,6 +391,7 @@ class ManagedCoordinator:
     def _reset(self, purpose: str, **metadata: Any) -> dict[str, Any]:
         if self.episode is not None:
             self.store.finish_episode(self.episode, "reset", {})
+            self.resets.append({"episode_id": self.episode, **self._where()})
         env = (
             self.env.live if self.single_instance and self.env.live is not None else self.env.make()
         )
@@ -387,21 +402,23 @@ class ManagedCoordinator:
         )
         return obs
 
+    def _where(self) -> dict[str, Any]:
+        """The run's position on its x axes, now."""
+        experiment = self.context.experiment if self.context is not None else None
+        trace = info_trace(self.store.db, self.problem.counts_as_action)
+        return {
+            "env_actions": trace[-1][0] if trace else 0,
+            "tool_calls": experiment.tool_calls_total if experiment is not None else 0,
+            "seconds": round(time.monotonic() - self.started, 1) if self.started else 0.0,
+        }
+
     def _note_progress(self, info: dict[str, Any]) -> None:
         value = self.problem.progress_value(info)
         if value is None or self.progress is None:
             return
         if value <= max((point["value"] for point in self.progress), default=0):
             return
-        experiment = self.context.experiment if self.context is not None else None
-        self.progress.append(
-            {
-                "value": value,
-                "env_actions": info_trace(self.store.db, self.problem.counts_as_action)[-1][0],
-                "tool_calls": experiment.tool_calls_total if experiment is not None else 0,
-                "seconds": round(time.monotonic() - self.started, 1) if self.started else 0.0,
-            }
-        )
+        self.progress.append({"value": value, **self._where()})
 
     def comparison_image(self, diagnostic_id: int) -> bytes:
         from regact.protocols.cwm.viewer import comparison_png
@@ -481,7 +498,12 @@ class ManagedCoordinator:
                 new_milestones.append(item)
                 self.event("milestone_observed", milestone=item)
         evidence["new_milestones"] = new_milestones
-        if self.uses_model and evidence["conflicting_witnesses"]:
+        # a stochastic CWM expects the same history to lead to different observations
+        if (
+            self.uses_model
+            and evidence["conflicting_witnesses"]
+            and not getattr(self.options, "stochastic", False)
+        ):
             self.terminal = "observation_determinism_violation"
             self.event("observation_determinism_violation", **evidence)
         return after, evidence
@@ -734,6 +756,7 @@ class ManagedCoordinator:
             previous = self.episode
             if previous is not None:
                 self.store.finish_episode(previous, "reset_" + kind, {})
+                self.resets.append({"episode_id": previous, **self._where()})
             self.episode, self.current_id = self.store.start_episode(
                 obs, "reset_" + kind, {"previous_observation_id": before}
             )
@@ -771,6 +794,16 @@ class ManagedCoordinator:
         pass
 
     def after_valid_run(self):
+        pass
+
+    def controller_started(self, controller) -> None:
+        pass
+
+    def stop_after_step(self) -> str | None:
+        """A reason to end the call after a checked step, the model still standing."""
+        return None
+
+    def annotate_run(self, result: dict[str, Any]) -> None:
         pass
 
     def explore(self) -> dict[str, Any]:
@@ -854,6 +887,7 @@ class ManagedCoordinator:
                     )
                     role = "controller"
                     controller.call("controller_init")
+                    self.controller_started(controller)
                     for _ in budgets.action_indices(self.options.max_actions_per_RunController):
                         if obs["is_done"]:
                             reason = "environment_done"
@@ -899,6 +933,9 @@ class ManagedCoordinator:
                             break
                         role = "model"
                         self.check_prediction(predicted, obs, evidence)
+                        if stop := self.stop_after_step():
+                            reason = stop
+                            break
                         # Always check the final real observation, even at an action cap.
                         state = self.controller_input(worker, obs)
                         role = "controller"
@@ -998,6 +1035,7 @@ class ManagedCoordinator:
                 },
             }
             result["stop_reason"] = reason
+            self.annotate_run(result)
         # A single-instance episode spans several calls; its metrics count all of them.
         steps = self.env.live.episode_action_count
         metrics = self.problem.compute_episode_metrics(Obs.from_json(obs), steps=steps)
@@ -1239,6 +1277,15 @@ class ManagedCoordinator:
                     self.active_request = None
                 self.event("cwm_run_finished", reason=self.terminal)
                 self.persist()
+                if self.terminal not in SKIPPED_EXITS:
+                    self.deadline = float("inf")  # shutdown brought it forward to stop the workers
+                    try:
+                        self.evaluation = evaluate(self)
+                    except Exception as exc:
+                        self.event("evaluation_failed", error=f"{type(exc).__name__}: {exc}"[:500])
+                    self.persist()
+                    if self.evaluation and self.context is not None:  # the loop saved it earlier
+                        self.context.experiment.save(str(self.output / "logs/experiment_state.json"))
             finally:
                 try:
                     self.env.close()
@@ -1412,7 +1459,7 @@ class ManagedSession(ProtocolSession):
         self.coordinator.grants.call_finished(call_id)
 
     def reminder(self, reminders: int) -> str:
-        return "Continue your work until the game is fully solved.\n" + self.coordinator.next_step()
+        return self.coordinator.problem.continue_reminder(self.coordinator.task) + "\n" + self.coordinator.next_step()
 
     def interaction_guidance(self) -> str:
         return ""
