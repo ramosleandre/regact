@@ -10,7 +10,7 @@ from regact.problems.base import BaseProblem
 from regact.protocols.cwm.commands import enabled_commands
 from regact.protocols.cwm.config import CwmConfig
 from regact.protocols.cwm.limits import describe
-from regact.protocols.cwm.unknown import MAX_UNKNOWN_SHARE, UNKNOWN, UNKNOWN_FRAMES
+from regact.protocols.cwm.unknown import UNKNOWN, UNKNOWN_FRAMES
 from regact.protocols.managed.prompting import action_cap_sentence, reset_commands
 from regact.protocols.managed.prompting import build_prompt as build_managed_prompt
 from regact.workspace.templates import TemplateFile
@@ -121,7 +121,7 @@ def _render(name: str, options: CwmConfig, *, vision: bool = False, **extra: str
         "SIZE_RATIO": options.threshold_max_state_obs_size_ratio,
         "UNKNOWN_CELLS": _UNKNOWN_CELLS.replace("__UNKNOWN__", UNKNOWN)
         .replace("__UNKNOWN_FRAMES__", UNKNOWN_FRAMES)
-        .replace("__UNKNOWN_SHARE__", f"{100 * MAX_UNKNOWN_SHARE:g}")
+        .replace("__UNKNOWN_SHARE__", f"{100 * options.threshold_max_unknown_cells_ratio:g}")
         if options.allow_unknown_cells
         else "",
         "UNKNOWN_CELLS_FAILURE": _UNKNOWN_CELLS_FAILURE if options.allow_unknown_cells else "",

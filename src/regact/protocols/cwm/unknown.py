@@ -18,8 +18,6 @@ UNKNOWN = "UNKNOWN"  # in place of any value of the frame: that value is not pre
 # As the first element of the frame, when the frame is a list of frames (an animation): any
 # number of leading frames, their count included, is not predicted.
 UNKNOWN_FRAMES = "UNKNOWN_FRAMES"
-# Share of the cells that ever change in the recordings that a CWM may leave unknown.
-MAX_UNKNOWN_SHARE = 0.9
 
 Unknown = list[tuple[str, Any]]  # (path in the observation, the observed value left unpredicted)
 
@@ -89,7 +87,7 @@ class UnknownShare:
         for path, value in unknown:
             self.cells.update(leaf for leaf, _ in leaves(value, path))
 
-    def report(self, frames: Iterable[Any]) -> dict[str, Any]:
+    def report(self, frames: Iterable[Any], allowed_share: float) -> dict[str, Any]:
         """``frames``: the frame of every checked observation."""
         first: dict[str, Any] = {}
         seen: Counter[str] = Counter()
@@ -105,7 +103,7 @@ class UnknownShare:
             "cells": sum(self.cells.values()),
             "changing_cells": unknown,
             "share_of_changing_cells": round(unknown / total, 4) if total else 0.0,
-            "allowed_share": MAX_UNKNOWN_SHARE,
+            "allowed_share": allowed_share,
         }
         if not changing and seen:
             report["share_of_all_cells"] = round(report["cells"] / sum(seen.values()), 4)

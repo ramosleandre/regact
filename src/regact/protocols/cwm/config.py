@@ -57,6 +57,7 @@ class CwmConfig:
     threshold_max_state_obs_size_ratio: float = 0.5
     max_state_bytes_always_allowed: int | None = 256  # a State this small passes whatever the ratio
     allow_unknown_cells: bool = False  # render may leave parts of the frame unpredicted (unknown.py)
+    threshold_max_unknown_cells_ratio: float = 0.9  # share of the changing frame cells
     max_actions_per_RunController: int | None = 100
     n_tmp_images_saved_per_exploration: int = 0
     workspace_helpers_enabled: bool = True
@@ -127,6 +128,8 @@ class CwmConfig:
             )
         if config.threshold_max_state_obs_size_ratio >= 1:
             raise ValueError("protocol.threshold_max_state_obs_size_ratio must be < 1")
+        if config.threshold_max_unknown_cells_ratio > 1:
+            raise ValueError("protocol.threshold_max_unknown_cells_ratio must be <= 1")
         if (
             config.planner.enabled
             and config.max_actions_per_RunController is not None

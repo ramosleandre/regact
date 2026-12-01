@@ -487,7 +487,10 @@ def validate(
         ):
             failure("compression_ratio", size_failure)
         if share is not None and share.cells:
-            report = share.report(store.observation(oid)["frame"] for oid in checked)
+            report = share.report(
+                (store.observation(oid)["frame"] for oid in checked),
+                config.threshold_max_unknown_cells_ratio,
+            )
             summary["unknown_cells"] = report
             worst = max(report["share_of_changing_cells"], report.get("share_of_all_cells", 0.0))
             if worst > report["allowed_share"]:

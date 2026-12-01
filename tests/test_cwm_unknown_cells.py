@@ -48,18 +48,18 @@ def test_only_cells_that_change_are_charged():
     frames = [[0, 7, n] for n in range(4)]  # only the last cell changes
     for frame in frames:
         share.add([("frame[1]", frame[1])])
-    assert share.report(frames)["share_of_changing_cells"] == 0.0
+    assert share.report(frames, 0.9)["share_of_changing_cells"] == 0.0
     share.add([("frame[2]", 0)])
-    assert share.report(frames)["share_of_changing_cells"] == 0.25
+    assert share.report(frames, 0.9)["share_of_changing_cells"] == 0.25
 
 
 def test_with_no_changing_cell_every_cell_is_charged():
     share = UnknownShare()
     frames = [[0, 7, 3]]  # one observation: nothing has changed yet
     share.add([("frame", frames[0])])
-    report = share.report(frames)
+    report = share.report(frames, 0.9)
     assert report["share_of_changing_cells"] == 0.0 and report["share_of_all_cells"] == 1.0
-    assert "share_of_all_cells" not in share.report([[0, 7, 3], [0, 7, 4]])
+    assert "share_of_all_cells" not in share.report([[0, 7, 3], [0, 7, 4]], 0.9)
 
 
 def test_unknown_bytes_earn_no_state_size():
@@ -120,6 +120,18 @@ def test_too_many_unknown_cells_are_refused(hidden_rig):  # noqa: F811
     refused = c.tool("UpdateCodeWorldModel", {})
     assert not refused["accepted"] and refused["failures"] == {"unknown_cells": 1}, refused
     assert refused["unknown_cells"]["share_of_changing_cells"] == 1.0
+
+
+def test_the_allowed_share_is_a_setting(hidden_rig):  # noqa: F811
+    c = hidden_rig(target=3, allow_unknown_cells=True, threshold_max_unknown_cells_ratio=0.25)
+    hidden_model(c.workdir)
+    (c.workdir / "world_model" / "model_render.py").write_text(
+        render(f'[s.n//2]*20 + ["{UNKNOWN}"]*10')
+    )
+    refused = c.tool("UpdateCodeWorldModel", {})
+    assert refused["failures"] == {"unknown_cells": 1}, refused
+    assert refused["unknown_cells"]["allowed_share"] == 0.25
+    assert "at most 25 %" in (c.workdir / "docs" / "modeling_phase.md").read_text()
 
 
 def test_a_wholly_unknown_first_frame_is_refused(hidden_rig):  # noqa: F811
