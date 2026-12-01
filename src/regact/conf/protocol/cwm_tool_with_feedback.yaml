@@ -1,0 +1,8 @@
+# The CWM as an optional tool on the vanilla workflow (the controller reads the observation, no
+# phases): real steps are also compared with the last accepted CWM, a contradiction is reported.
+# Select with protocol=cwm_tool_with_feedback. Every other key is cwm.yaml's.
+defaults:
+  - cwm
+  - _self_
+
+name: cwm_tool_with_feedback

@@ -42,10 +42,8 @@ def _final_controller(coordinator: Any) -> tuple[Any, Any, str | None]:
     """The bundle to run, the CWM bundle beside it, and where the controller came from."""
     bundles = coordinator.root / "bundles"
     accepted = coordinator.accepted
-    if (coordinator.workdir / FINAL_CONTROLLER).is_file() and (
-        accepted or not coordinator.uses_model
-    ):
-        model = bundles / accepted["bundle"] if accepted else None
+    if (coordinator.workdir / FINAL_CONTROLLER).is_file() and (accepted or not coordinator.gated):
+        model = bundles / accepted["bundle"] if accepted and coordinator.gated else None
         try:
             return (
                 snapshot(coordinator.workdir, bundles, [FINAL_CONTROLLER], model=model)[0],
@@ -55,9 +53,10 @@ def _final_controller(coordinator: Any) -> tuple[Any, Any, str | None]:
         except (OSError, ValueError, SyntaxError):
             pass  # unreadable: the last controller that ran stands in
     record = coordinator.store.last_record("exploration", "completed") or {}
-    if not record.get("bundle") or (coordinator.uses_model and not record.get("model_bundle")):
+    if not record.get("bundle") or (coordinator.gated and not record.get("model_bundle")):
         return None, None, None
-    model = bundles / record["model_bundle"] if record.get("model_bundle") else None
+    gated = coordinator.gated and record.get("model_bundle")
+    model = bundles / record["model_bundle"] if gated else None
     return bundles / record["bundle"], model, "last RunController call"
 
 
@@ -157,14 +156,22 @@ def _episode(
         out["info"] = obs["info"]
         with ExitStack() as stack:
 
-            def open_worker(bundle: Any) -> Any:
+            def open_worker(bundle: Any, load_model: bool | None = None) -> Any:
                 return stack.enter_context(
-                    coordinator.worker(bundle, seconds, "per evaluation episode", clock=clock)
+                    coordinator.worker(
+                        bundle,
+                        seconds,
+                        "per evaluation episode",
+                        clock=clock,
+                        load_model=load_model,
+                    )
                 )
 
             worker = open_worker(model) if model is not None else None
             explainer = open_worker(model) if model is not None and stochastic else None
-            controller = open_worker(controller_bundle) if actions is None else None
+            controller = (
+                open_worker(controller_bundle, coordinator.gated) if actions is None else None
+            )
 
             def matches(rendered: Any, obs: dict[str, Any]) -> bool:
                 rendered = check_observation(rendered)

@@ -2181,7 +2181,7 @@ async function renderArtifacts(name) {
     }
     subs.append(c);
   }
-  const cwm = _cache[name]?.config?.protocol?.name === "cwm";
+  const cwm = (_cache[name]?.config?.protocol?.name || "").startsWith("cwm");
   shell(name, "artifacts", cwm ? wrap : h("div", null, wrap, subs));
 }
 

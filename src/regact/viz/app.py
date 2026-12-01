@@ -112,8 +112,8 @@ def build_app(experiment_dir: str, only: set[str] | None = None) -> FastAPI:
     def metrics(view: reader.GameView, name: str) -> dict[str, Any]:
         result = game_metrics(view)
         protocol_name = view.config.get("protocol", {}).get("name")
-        if protocol_name in ("cwm", "vanilla"):
-            path = root / name / "cwm" / "status.json"
+        path = root / name / "cwm" / "status.json"  # every managed protocol writes it
+        if protocol_name != "policy_search":
             if path.is_file():
                 state = json.loads(path.read_text())
                 latest = state.get("latest_exploration") or {}
@@ -138,7 +138,7 @@ def build_app(experiment_dir: str, only: set[str] | None = None) -> FastAPI:
                     result["progress"] = cwm_viewer.progress(
                         root / name, problem, task, state.get("progress"), trace
                     )
-                if protocol_name == "cwm":
+                if "novel_prediction" in state:  # the protocol compares real steps with a CWM
                     with contextlib.suppress(Exception), cwm_viewer.database(root / name) as db:
                         result["novel_prediction"] = novel_prediction(db)
         return result

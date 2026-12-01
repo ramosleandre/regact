@@ -174,6 +174,24 @@ The planner still requires a candidate to visit at least one predicted observati
 
 Plans are saved under `plans/plan_<index>.py`. They are predictions from a particular accepted CWM and starting observation. Reconsider them after changing the CWM or moving the live environment. The planner never automatically submits its result.
 
+## The CWM as an optional tool (`protocol=cwm_tool`, `cwm_tool_with_feedback`, `cwm_tool_with_stop`)
+
+Three protocols keep the `world_model/` contract and the `UpdateCodeWorldModel` check of `protocol=cwm`, on the workflow of `protocol=vanilla`: there are no phases, acting never needs a CWM, and the controller receives the observation. They separate what `cwm` does at once:
+
+| Protocol | The check exists as a command | Real steps are compared with the accepted CWM | A contradiction |
+|---|---|---|---|
+| `vanilla` | no | no | - |
+| `cwm_tool` | yes | no | - |
+| `cwm_tool_with_feedback` | yes | yes | is reported in the call's result |
+| `cwm_tool_with_stop` | yes | yes | ends the controller call; the next call is allowed |
+| `cwm` | yes | yes | ends the call and returns to the Modeling Phase |
+
+The check's rules are those of `cwm`. Its answer changes nothing else: a refusal leaves the previous accepted version in place, and `RunController` runs with no accepted version, with a refused one, and with `world_model/` files edited since the last acceptance. A controller that imports `world_model` gets the workspace files, not the accepted version.
+
+With the comparison, every `RunController` result has a `world_model` field: `none_checked`; `consistent` with the version and the steps compared in the call; or `out_of_date` with where the accepted version was first contradicted. The call in which that happens also carries the `counterexample` and `differences`, as a `cwm` contradiction does. Nothing is compared after it, since the State is carried from the episode's start and cannot be rebuilt from an observation, until `UpdateCodeWorldModel` accepts a version. A CWM that raises or runs out of time on a step is out of date with reason `model_error`; the action is played. The accepted CWM runs on its own time budget (`execution.max_seconds_per_RunController`), not the controller's.
+
+The store records each change in a `cwm_out_of_date` event (version, reason, call, transition) beside the existing `cwm_accepted`, and each call's status in its exploration record. The agent reads one document, `docs/world_model.md`. `protocol.stochastic`, `protocol.allow_unknown_cells` and the planner are refused with these protocols. Code: `protocols/cwm_tool/`.
+
 ## Additional CWM parameters
 
 For shared collection, execution, data, feedback and task settings, see the [complete shared parameter tables](managed_protocols.md#shared-protocol-parameters). These additional defaults come from [cwm.yaml](../src/regact/conf/protocol/cwm.yaml).
