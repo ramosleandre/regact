@@ -78,11 +78,13 @@ def hidden_model(root, *, step="State(s.n+1)", parse="State(2*o['frame'][0])", e
 def hidden_rig(tmp_path):
     coordinators = []
 
-    def make(lifecycle=Lifecycle.MULTI_INSTANCE, target=3, protocol="cwm", **options):
+    def make(
+        lifecycle=Lifecycle.MULTI_INSTANCE, target=3, protocol="cwm", problem=None, **options
+    ):
         root = tmp_path / str(len(coordinators))
         work = root / "workdir"
         work.mkdir(parents=True)
-        problem = HiddenProblem()
+        problem = problem or HiddenProblem()
         cfg = RunConfig(
             AgentConfig(AgentName.SCRIPTED),
             ProblemConfig("fake", seed=0, lifecycle=lifecycle),

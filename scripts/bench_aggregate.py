@@ -469,7 +469,14 @@ def _classify_outcome(
 # vanilla and CWM never submit a policy for independent evaluation: their evidence is the run's
 # own experience store, so they get their own reader and outcome classes.
 _MANAGED_PROTOCOLS = frozenset(
-    {"vanilla", "cwm", "cwm_tool", "cwm_tool_with_feedback", "cwm_tool_with_stop"}
+    {
+        "vanilla",
+        "cwm",
+        "cwm_tool",
+        "cwm_tool_with_feedback",
+        "cwm_tool_with_stop",
+        "cwm_tool_after_level1",
+    }
 )
 # A native step, store commit or worker teardown takes milliseconds when healthy; one that took
 # longer than this was the infrastructure stalling (a FULL-sync commit on a slow shared

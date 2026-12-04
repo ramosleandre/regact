@@ -4,22 +4,31 @@ Three coordinators over the cwm one, which keeps the world_model/ contract and t
 - cwm_tool: UpdateCodeWorldModel answers, and nothing else changes;
 - cwm_tool_with_feedback: real steps are also compared with the last accepted CWM while it
   stands, and its first contradiction is reported in the call's result;
-- cwm_tool_with_stop: as above, and that contradiction ends the call.
+- cwm_tool_with_stop: as above, and that contradiction ends the call;
+- cwm_tool_after_level1: cwm until the first level is completed, then cwm_tool_with_feedback.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from regact.protocols.cwm import limits as budgets
 from regact.protocols.cwm.session import Coordinator
 from regact.protocols.cwm.validation import check_observation
 from regact.protocols.cwm.worker import WorkerError
+from regact.protocols.cwm_tool.prompting import switch_message
 from regact.protocols.managed.prompting import reset_commands
-from regact.protocols.managed.session import EXPLORATION, ModelMismatch, public_evidence
+from regact.protocols.managed.session import (
+    EXPLORATION,
+    MODELING,
+    ModelMismatch,
+    public_evidence,
+)
 
 NONE_CHECKED, CONSISTENT, OUT_OF_DATE = "none_checked", "consistent", "out_of_date"
 _OUT_OF_DATE_EVENT = "cwm_out_of_date"
+SWITCH_EVENT = "switched_to_cwm_tool"
 
 
 def commands(compares: bool, stops: bool) -> dict[str, str]:
@@ -146,7 +155,7 @@ class ToolCoordinator(Coordinator):
         version = self.accepted["cwm_version"]
         if self.out_of_date is None:
             return {"status": CONSISTENT, "cwm_version": version, "steps_compared": self._compared}
-        new = self._contradiction is not None
+        new = self.out_of_date.get("call_id") == self.active_request
         return {
             "status": OUT_OF_DATE,
             "cwm_version": version,
@@ -178,3 +187,79 @@ class FeedbackCoordinator(ToolCoordinator):
 class StopCoordinator(FeedbackCoordinator):
     protocol_name = "cwm_tool_with_stop"
     stops = True
+
+
+def _by_stage(name: str) -> Callable[..., Any]:
+    """The cwm hook until the switch, the cwm_tool_with_feedback one after it."""
+
+    def hook(self: AfterLevelOneCoordinator, *args: Any, **kwargs: Any) -> Any:
+        stage = FeedbackCoordinator if self.switched else Coordinator
+        return getattr(stage, name)(self, *args, **kwargs)
+
+    hook.__name__ = name
+    return hook
+
+
+class AfterLevelOneCoordinator(FeedbackCoordinator):
+    """cwm until the call in which the first level is completed, cwm_tool_with_feedback after it,
+    with the same dataset, accepted CWM and conversation."""
+
+    protocol_name = "cwm_tool_after_level1"
+    initial_phase = MODELING
+    switched = False
+    rewrite_workspace: Callable[[], None] | None = None  # set by the protocol
+
+    @property
+    def gated(self) -> bool:  # type: ignore[override]
+        return not self.switched
+
+    @property
+    def commands(self):
+        return (FeedbackCoordinator if self.switched else Coordinator).commands.fget(self)
+
+    exploration_model = _by_stage("exploration_model")
+    open_model = _by_stage("open_model")
+    controller_input = _by_stage("controller_input")
+    predict = _by_stage("predict")
+    after_valid_run = _by_stage("after_valid_run")
+
+    def after_restore(self):
+        self.switched = self.store.last_event(SWITCH_EVENT) is not None
+        (FeedbackCoordinator if self.switched else Coordinator).after_restore(self)
+
+    def check_prediction(self, predicted, obs, evidence):
+        if self.switched:
+            return super().check_prediction(predicted, obs, evidence)
+        Coordinator.check_prediction(self, predicted, obs, evidence)
+        self._compared += 1  # for the status the switching call reports
+
+    def annotate_run(self, result):
+        if self.switched:
+            return super().annotate_run(result)
+        Coordinator.annotate_run(self, result)
+        if max((point["value"] for point in self.progress or []), default=0) >= 1:
+            self._switch(result)
+
+    def _switch(self, result: dict[str, Any]) -> None:
+        assert self.accepted is not None  # acting needed one until now
+        contradicted = self.phase == MODELING  # this call's contradiction sent cwm back to it
+        self.switched = True
+        self.change_phase(EXPLORATION, SWITCH_EVENT)
+        self.phase_changes.clear()
+        self.event(SWITCH_EVENT, call_id=self.active_request)
+        if contradicted:
+            example = result.get("counterexample", {})
+            self.out_of_date = {
+                "cwm_version": self.accepted["cwm_version"],
+                "reason": result["stop_reason"],
+                "call_id": self.active_request,
+                **{k: v for k, v in example.items() if k in ("transition_id", "observation_id")},
+            }
+            self.event(_OUT_OF_DATE_EVENT, **self.out_of_date)
+        result["world_model"] = self._status()
+        if contradicted and "counterexample" not in result:  # a CWM error: the result's error
+            message = result["world_model"]["message"]
+            result["world_model"]["message"] = message.replace("`counterexample`", "`error`")
+        result["protocol_change"] = switch_message(self.invocation)
+        if self.rewrite_workspace is not None:
+            self.rewrite_workspace()

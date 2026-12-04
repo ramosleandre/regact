@@ -285,6 +285,7 @@ def present(name: str, r: dict[str, Any], c: CwmConfig, limits: LimitsConfig) ->
         if r.get("exploration_id") is not None:
             out["call_id"] = r["exploration_id"]
         for key in (
+            "protocol_change",
             "cwm_version",
             "real_actions",
             "actual_novel_observations",

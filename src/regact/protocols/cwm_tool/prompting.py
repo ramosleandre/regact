@@ -1,6 +1,6 @@
 """What the cwm_tool protocols tell the agent: the + Exp. Buffer brief, plus the optional CWM."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from regact.agent.capabilities import ToolProtocol, uses_control_cli
@@ -116,4 +116,15 @@ def build_prompt(
         tool_names=tool_names,
         verbalize_variant=verbalize_variant,
         command_script=command_script,
+    )
+
+
+def switch_message(invocation: Callable[[str], str]) -> str:
+    """What the result of the call that completes level 1 tells the agent, for
+    cwm_tool_after_level1."""
+    return (
+        _read("switch_after_level1.md")
+        .strip()
+        .replace("__RUN__", invocation("RunController"))
+        .replace("__UPDATE__", invocation("UpdateCodeWorldModel"))
     )

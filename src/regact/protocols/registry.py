@@ -13,6 +13,7 @@ _BUILT_IN = (
     "cwm_tool",
     "cwm_tool_with_feedback",
     "cwm_tool_with_stop",
+    "cwm_tool_after_level1",
 )
 
 
@@ -27,6 +28,7 @@ def build_protocol(config: RunConfig) -> ExperimentProtocol:
     """Resolve the selected workflow. Factory exceptions retain their original meaning."""
     from regact.protocols.cwm.protocol import CwmProtocol
     from regact.protocols.cwm_tool.protocol import (
+        CwmToolAfterLevelOneProtocol,
         CwmToolProtocol,
         CwmToolWithFeedbackProtocol,
         CwmToolWithStopProtocol,
@@ -41,6 +43,7 @@ def build_protocol(config: RunConfig) -> ExperimentProtocol:
         CwmToolProtocol,
         CwmToolWithFeedbackProtocol,
         CwmToolWithStopProtocol,
+        CwmToolAfterLevelOneProtocol,
     )
     factories = {**{protocol.name: protocol for protocol in built_in}, **_REGISTRY}
     if config.protocol.name not in factories:
