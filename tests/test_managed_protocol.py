@@ -638,7 +638,18 @@ def test_a_controller_samples_futures_of_the_accepted_stochastic_cwm(make_rig, m
     assert result["real_actions"] == 1 and "error" not in result, result
     assert "predicted_novel_observations" not in result  # a stochastic CWM predicts nothing
     assert result["cwm_calls_in_controller"] == ["rollout"]
-    assert "cwm_calls_in_controller" not in present("RunController", result, c.options, c.config.limits)
+    assert result["cwm_helper_scripts"] == {"controller.py": ["rollout"]}
+    (c.workdir / "try_offline.py").write_text(
+        "from framework.cwm_stochastic import current_state, sample_step\n"
+        "sample_step(current_state(), 1)\n"
+    )
+    result = c.tool("RunController", {})
+    assert result["cwm_helper_scripts"] == {
+        "controller.py": ["rollout"],
+        "try_offline.py": ["current_state", "sample_step"],
+    }
+    shown = present("RunController", result, c.options, c.config.limits)
+    assert "cwm_calls_in_controller" not in shown and "cwm_helper_scripts" not in shown
     (c.workdir / "final_controller.py").write_text(LOOK_AHEAD)
     c.close("tool_call_limit")
     episodes = json.loads((c.root / "evaluation.json").read_text())["episodes"]

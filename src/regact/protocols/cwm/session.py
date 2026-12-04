@@ -39,24 +39,43 @@ from regact.protocols.managed.session import (
 
 
 _LOOK_AHEAD = ("rollout", "sample_step")  # framework/cwm_stochastic.py's controller helpers
+_HELPERS = (*_LOOK_AHEAD, "current_state", "explain_step", "replay")
+
+
+def _calls(path: Path, names: tuple[str, ...]) -> set[str]:
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+        return set()
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if name in names:
+                found.add(name)
+    return found
 
 
 def model_calls(bundle: Path) -> list[str]:
     """The look-ahead helpers a controller bundle calls, read from its source."""
     found: set[str] = set()
     for path in bundle.rglob("*.py"):
-        if path.relative_to(bundle).as_posix() == "framework/cwm_stochastic.py":
-            continue
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-        except (SyntaxError, UnicodeDecodeError):
-            continue
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
-                if name in _LOOK_AHEAD:
-                    found.add(name)
+        if path.relative_to(bundle).as_posix() != "framework/cwm_stochastic.py":
+            found |= _calls(path, _LOOK_AHEAD)
     return sorted(found)
+
+
+def helper_scripts(workdir: Path) -> dict[str, list[str]]:
+    """The agent's scripts calling framework/cwm_stochastic.py's helpers (e.g. offline trials)."""
+    found = {}
+    for path in sorted(workdir.rglob("*.py")):
+        relative = path.relative_to(workdir)
+        ours = relative.parts[0] in ("framework", "world_model")
+        if ours or any(p.startswith(".") for p in relative.parts):
+            continue
+        if calls := _calls(path, _HELPERS):
+            found[relative.as_posix()] = sorted(calls)
+    return found
 
 
 class Coordinator(ManagedCoordinator):
@@ -170,6 +189,7 @@ class Coordinator(ManagedCoordinator):
     def annotate_run(self, result):
         if self.options.stochastic:  # for the analysis only: present() never shows it
             result["cwm_calls_in_controller"] = model_calls(self.root / "bundles" / result["bundle"])
+            result["cwm_helper_scripts"] = helper_scripts(self.workdir)
         if self.options.stochastic and self.call_bits:
             self.online_bits = [
                 self.online_bits[0] + len(self.call_bits),
