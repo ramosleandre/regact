@@ -1,0 +1,8 @@
+# The CWM as an optional tool on the vanilla workflow (the controller reads the observation, no
+# phases): the check exists as a command and nothing else changes.
+# Select with protocol=cwm_tool. Every other key is cwm.yaml's.
+defaults:
+  - cwm
+  - _self_
+
+name: cwm_tool

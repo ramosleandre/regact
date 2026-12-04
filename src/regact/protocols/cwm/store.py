@@ -190,6 +190,15 @@ class ExperienceStore:
         ).fetchone()
         return None if row is None else str(row[0])
 
+    def last_event(self, *kinds: str) -> tuple[str, dict[str, Any]] | None:
+        """The most recent event of one of these kinds, with its payload."""
+        row = self.db.execute(
+            f"SELECT kind, payload FROM events WHERE kind IN ({','.join('?' * len(kinds))}) "
+            "ORDER BY id DESC LIMIT 1",
+            kinds,
+        ).fetchone()
+        return None if row is None else (str(row[0]), cast(dict[str, Any], json.loads(row[1])))
+
     def last_record(self, kind: str, status: str) -> dict[str, Any] | None:
         row = self.db.execute(
             "SELECT payload FROM records WHERE kind=? AND status=? ORDER BY id DESC LIMIT 1",

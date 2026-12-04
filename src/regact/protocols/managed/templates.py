@@ -317,7 +317,11 @@ _DIAGNOSTIC_ONLY = (
 )
 
 
-def templates(ctx, options, commands, *, vision):
+def templates(ctx, options, commands, *, vision, gated=None):
+    """``gated``: the controller reads the CWM's State and the task has phases (the default with
+    a CWM); false when a CWM is checked but controllers still receive observations."""
+    if gated is None:
+        gated = "UpdateCodeWorldModel" in commands
     data = DATA.replace("__IMAGE_EXAMPLE__", IMAGE_EXAMPLE if vision else "")
     data += SAVE_IMAGE if vision else ""
     if "UpdateCodeWorldModel" not in commands:
@@ -336,10 +340,10 @@ def templates(ctx, options, commands, *, vision):
             )
             .replace("__COMMAND_NAMES__", repr(tuple(commands)))
             .replace("__BATCH__", repr(options.data_api.max_items))
-            .replace("__PHASE_KEY__", "phase; " if "UpdateCodeWorldModel" in commands else ""),
+            .replace("__PHASE_KEY__", "phase; " if gated else ""),
         )
     helper = HELPER
-    if "UpdateCodeWorldModel" not in commands:  # its controllers receive observations
+    if not gated:  # its controllers receive observations
         helper = re.sub(r"\bstate\b", "obs", helper).replace(
             "simulation and reality each use a fresh instance", "each call uses a fresh instance"
         )

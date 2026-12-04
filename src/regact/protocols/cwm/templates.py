@@ -10,17 +10,8 @@ from regact.protocols.managed.templates import templates as common_templates
 from regact.workspace.templates import TemplateFile
 
 
-def templates(
-    ctx: FeatureContext, options: CwmConfig | None = None, *, commands=None, vision: bool = False
-) -> Iterator[TemplateFile]:
-    options = options or CwmConfig()
-    commands = commands or enabled_commands(options)
-    yield from common_templates(ctx, options, commands, vision=vision)
-    if options.workspace_helpers_enabled and not options.stochastic:
-        yield TemplateFile("framework/cwm_env.py", CWM_ENV)
-    from regact.protocols.cwm.prompting import workspace_docs
-
-    yield from workspace_docs(options, vision=vision)
+def model_stubs(options: CwmConfig) -> Iterator[TemplateFile]:
+    """The world_model/ files, each holding the definition the agent has to write."""
     yield TemplateFile("world_model/__init__.py", "")
     yield TemplateFile(
         "world_model/model_state.py",
@@ -64,10 +55,24 @@ class State:
             "world_model/model_reset.py",
             'from world_model.model_initial_state import get_initial_state\n\n\ndef reset(state, obs):\n    """Optional. The State after a reset: state is the State the previous life ended in, obs\n    the first observation of the new one. Keep what is still true. Do not mutate the inputs."""\n    return get_initial_state(obs)\n',
         )
-        if options.workspace_helpers_enabled:
-            from regact.protocols.cwm.workspace_helpers import CWM_STOCHASTIC
 
-            yield TemplateFile("framework/cwm_stochastic.py", CWM_STOCHASTIC)
+
+def templates(
+    ctx: FeatureContext, options: CwmConfig | None = None, *, commands=None, vision: bool = False
+) -> Iterator[TemplateFile]:
+    options = options or CwmConfig()
+    commands = commands or enabled_commands(options)
+    yield from common_templates(ctx, options, commands, vision=vision)
+    if options.workspace_helpers_enabled and not options.stochastic:
+        yield TemplateFile("framework/cwm_env.py", CWM_ENV)
+    from regact.protocols.cwm.prompting import workspace_docs
+
+    yield from workspace_docs(options, vision=vision)
+    yield from model_stubs(options)
+    if options.stochastic and options.workspace_helpers_enabled:
+        from regact.protocols.cwm.workspace_helpers import CWM_STOCHASTIC
+
+        yield TemplateFile("framework/cwm_stochastic.py", CWM_STOCHASTIC)
     if "PlanInCWM" in commands:
         yield TemplateFile(
             "goal.py",

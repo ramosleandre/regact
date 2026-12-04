@@ -141,6 +141,7 @@ def build_prompt(
     phase_steps: str = "",
     initial_guidance: str = "",
     uses_model: bool = False,
+    closing_steps: str = "",
 ) -> str:
     """Assemble the managed brief: one Role and Environment section for every game and
     protocol, with each switch adding only its own lines.
@@ -201,6 +202,8 @@ def build_prompt(
         if buffer
         else _render("returns_no_buffer.md", PRINTING=printing_instructions(problem))
     )
+    if closing_steps:
+        steps.append(closing_steps.strip())
     workflow = _render(
         "workflow.md",
         PROTOCOL_INTRO=workflow_intro.strip() + "\n\n" if workflow_intro else "",

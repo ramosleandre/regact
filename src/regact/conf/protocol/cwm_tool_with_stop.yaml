@@ -1,0 +1,8 @@
+# The CWM as an optional tool on the vanilla workflow (the controller reads the observation, no
+# phases): as cwm_tool_with_feedback, and a contradicted step ends the controller call.
+# Select with protocol=cwm_tool_with_stop. Every other key is cwm.yaml's.
+defaults:
+  - cwm
+  - _self_
+
+name: cwm_tool_with_stop

@@ -290,6 +290,7 @@ def present(name: str, r: dict[str, Any], c: CwmConfig, limits: LimitsConfig) ->
             "actual_novel_observations",
             "episode_id",
             "current_observation_id",
+            "world_model",
             "diagnostic_id",
             "counterexample",
             "differences",

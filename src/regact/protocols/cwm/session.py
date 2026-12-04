@@ -42,6 +42,8 @@ class Coordinator(ManagedCoordinator):
     protocol_name = "cwm"
     initial_phase = MODELING
     uses_model = True
+    gated = True
+    compares = True
 
     online_bits = [0, 0.0]  # real steps explained during acting, and what they cost
 

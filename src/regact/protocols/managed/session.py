@@ -82,6 +82,8 @@ class ManagedCoordinator:
     protocol_name = "vanilla"
     initial_phase = EXPLORATION
     uses_model = False
+    gated = False  # acting needs an accepted CWM, whose State the controller reads
+    compares = False  # real steps are compared with the accepted CWM's predictions
     # False when the agent calls the commands as tools of its own (tool_protocol "native").
     commands_cli = True
 
@@ -174,7 +176,7 @@ class ManagedCoordinator:
 
     def next_step(self) -> str:
         """What to do now, for reminders: only harnesses with phases name the phase."""
-        if not self.uses_model:
+        if not self.gated:
             return self.phase_description()
         return f"Current phase: {self.phase}. {self.phase_description()}"
 
@@ -268,7 +270,7 @@ class ManagedCoordinator:
                 "resets": self.resets,
                 **self.store.summary(),
                 **(
-                    {"novel_prediction": novel_prediction(self.store.db)} if self.uses_model else {}
+                    {"novel_prediction": novel_prediction(self.store.db)} if self.compares else {}
                 ),
                 "accepted_cwm": self.accepted,
                 "main_metrics": metrics,
@@ -500,7 +502,7 @@ class ManagedCoordinator:
         evidence["new_milestones"] = new_milestones
         # a stochastic CWM expects the same history to lead to different observations
         if (
-            self.uses_model
+            self.gated
             and evidence["conflicting_witnesses"]
             and not getattr(self.options, "stochastic", False)
         ):
@@ -542,6 +544,7 @@ class ManagedCoordinator:
         budget_label: str = "per RunController call",
         *,
         clock: budgets.AgentClock | None = None,
+        load_model: bool | None = None,
     ) -> Worker:
         """``seconds`` bounds the worker's wall time, or with a ``clock`` its submitted-code time."""
         # Game modules can live inside the interpreter prefix; carve them out.
@@ -557,7 +560,7 @@ class ManagedCoordinator:
             task_deadline=lambda: self.deadline,
             budget_label=budget_label,
             budget_seconds=seconds,
-            load_model=self.uses_model,
+            load_model=self.uses_model if load_model is None else load_model,
             clock=clock,
             allow_unisolated=bool(self.config.sandbox_opts.get("allow_unisolated_workers", False)),
         )
@@ -600,7 +603,7 @@ class ManagedCoordinator:
                 )
             if op == "summary":
                 value = {
-                    **({"phase": self.phase} if self.uses_model else {}),
+                    **({"phase": self.phase} if self.gated else {}),
                     "lifecycle": self.config.problem.lifecycle.value,
                     "initial_observation_id": self.initial_id,
                     "current_observation_id": self.current_id,
@@ -806,10 +809,44 @@ class ManagedCoordinator:
     def annotate_run(self, result: dict[str, Any]) -> None:
         pass
 
+    def report_contradiction(self, exc: "ModelMismatch", result: dict[str, Any]) -> None:
+        """Record the contradiction as a diagnostic and put its counterexample in the result."""
+        diagnostic = {
+            "kind": exc.kind,
+            "predicted": exc.predicted,
+            "observed": exc.actual,
+            **({"cwm_version": self.accepted["cwm_version"]} if self.accepted else {}),
+            **exc.evidence,
+        }
+        if "transition_id" in exc.evidence:
+            t = self.store.transition(exc.evidence["transition_id"])
+            diagnostic.update(
+                from_observation_id=t["before_obs_id"],
+                action=t["action"],
+                **self.step_progress(t["o"]),
+            )
+        if exc.predicted is not None:
+            diagnostic["differences"] = summarize(exc.predicted, exc.actual, self.options.feedback)
+        result["diagnostic_id"] = self.store.diagnostic({**diagnostic, **exc.states})
+        result["counterexample"] = {
+            **{
+                k: v
+                for k, v in diagnostic.items()
+                if k not in ("predicted", "observed", "differences")
+            },
+            **diagnostic_pointer(result["diagnostic_id"]),
+        }
+        if "differences" in diagnostic:
+            result["differences"] = diagnostic["differences"]
+        self.save_diagnostic_images([result["counterexample"]])
+
     def explore(self) -> dict[str, Any]:
         model = self.exploration_model()
         bundle, manifest = snapshot(
-            self.workdir, self.root / "bundles", ["controller.py"], model=model
+            self.workdir,
+            self.root / "bundles",
+            ["controller.py"],
+            model=model if self.gated else None,
         )
         goal = description(bundle / "controller.py")
         known = self.store.observation_hashes()
@@ -821,7 +858,7 @@ class ManagedCoordinator:
             "bundle": bundle.name,
             "manifest": manifest,
             "model_bundle": model.name if model else None,
-            **({"cwm_version": self.accepted["cwm_version"]} if self.accepted else {}),
+            **({"cwm_version": self.accepted["cwm_version"]} if self.gated else {}),
             "dataset_version": self.store.version,
             "initial_observation_id": self.initial_id,
             "current_observation_id": self.current_id,
@@ -831,7 +868,7 @@ class ManagedCoordinator:
             "new_milestones": [],
             "real_actions": 0,
             "actual_novel_observations": 0,
-            **({"predicted_novel_observations": 0} if self.uses_model else {}),
+            **({"predicted_novel_observations": 0} if self.compares else {}),
             "objective_reached": None,
         }
         # Predict immediately before each real action; no preliminary simulation.
@@ -848,7 +885,7 @@ class ManagedCoordinator:
         self.store.update_record(rid, "running", result)
         assert self.episode is not None and self.env.live is not None
         if (
-            self.uses_model
+            self.gated
             and not self.single_instance
             and canonical(obs) != canonical(self.initial)
         ):
@@ -883,6 +920,7 @@ class ManagedCoordinator:
                             bundle,
                             self.options.execution.max_seconds_per_RunController,
                             clock=clock,
+                            load_model=self.gated,
                         )
                     )
                     role = "controller"
@@ -892,7 +930,7 @@ class ManagedCoordinator:
                         if obs["is_done"]:
                             reason = "environment_done"
                             break
-                        role = "model" if self.uses_model else "controller"
+                        role = "model" if self.gated else "controller"
                         state = self.controller_input(worker, obs)
                         role = "controller"
                         result["objective_reached"] = controller.call("objective", state=state)
@@ -949,37 +987,9 @@ class ManagedCoordinator:
                 reason = self.terminal or "interrupted"
             except ModelMismatch as exc:
                 reason = exc.kind
-                diagnostic = {
-                    "kind": exc.kind,
-                    "predicted": exc.predicted,
-                    "observed": exc.actual,
-                    **({"cwm_version": self.accepted["cwm_version"]} if self.accepted else {}),
-                    **exc.evidence,
-                }
-                if "transition_id" in exc.evidence:
-                    t = self.store.transition(exc.evidence["transition_id"])
-                    diagnostic.update(
-                        from_observation_id=t["before_obs_id"],
-                        action=t["action"],
-                        **self.step_progress(t["o"]),
-                    )
-                if exc.predicted is not None:
-                    diagnostic["differences"] = summarize(
-                        exc.predicted, exc.actual, self.options.feedback
-                    )
-                result["diagnostic_id"] = self.store.diagnostic({**diagnostic, **exc.states})
-                result["counterexample"] = {
-                    **{
-                        k: v
-                        for k, v in diagnostic.items()
-                        if k not in ("predicted", "observed", "differences")
-                    },
-                    **diagnostic_pointer(result["diagnostic_id"]),
-                }
-                if "differences" in diagnostic:
-                    result["differences"] = diagnostic["differences"]
-                self.save_diagnostic_images([result["counterexample"]])
-                self.change_phase(MODELING, reason, diagnostic_id=result["diagnostic_id"])
+                self.report_contradiction(exc, result)
+                if self.gated:
+                    self.change_phase(MODELING, reason, diagnostic_id=result["diagnostic_id"])
             except (WorkerError, InvalidActionError) as exc:
                 reason = (
                     "controller_error"
@@ -1013,7 +1023,7 @@ class ManagedCoordinator:
                     result["error_context"]["action"] = (
                         action if cap is None or len(text) <= cap else budgets.truncate_error(text, cap)
                     )
-                if self.uses_model and reason == "model_error":
+                if self.gated and reason == "model_error":
                     self.change_phase(MODELING, reason)
             except Exception as exc:
                 # Environment/storage faults are framework failures, never controller blame.

@@ -88,8 +88,8 @@ _DIAGNOSTIC_IMAGES = """ `save_image(diagnostic_id=..., which="observed", path=.
 _DIAGNOSTIC_IMAGE = """\n- `image`: a picture of the mismatch with four panels: Previous (the observation the step started from), Predicted, Observed, and Differences (the observed picture, dimmed where it matches the prediction and outlined in red where it does not). Open it with your image-reading tool. `save_image(path, diagnostic_id=..., which="comparison")` saves the same picture for any diagnostic."""
 
 
-def _render(name: str, options: CwmConfig, *, vision: bool = False, **extra: str) -> str:
-    """Render only named markers; Python braces inside Markdown remain literal."""
+def fill(text: str, options: CwmConfig, *, vision: bool = False, **extra: str) -> str:
+    """Replace only named markers; Python braces inside Markdown remain literal."""
     planner = "PlanInCWM" in enabled_commands(options)
     values = {
         "IMAGE_PREVIEWS": _IMAGE_PREVIEWS.replace(
@@ -157,13 +157,18 @@ def _render(name: str, options: CwmConfig, *, vision: bool = False, **extra: str
         "SURPRISE_BITS": options.max_surprise_bits_per_choice,
         **extra,
     }
+    for key, value in values.items():
+        text = text.replace(f"__{key}__", str(value) if isinstance(value, str) else describe(value))
+    return text
+
+
+def _render(name: str, options: CwmConfig, *, vision: bool = False, **extra: str) -> str:
     text = (_PROMPTS / name).read_text(encoding="utf-8")
     if options.stochastic and name == "modeling_phase.md":
         text += (_PROMPTS / "modeling_phase_stochastic.md").read_text(encoding="utf-8")
     if options.stochastic and name == "acting_phase.md":
         text = text.replace("# Acting Phase\n", "# Acting Phase\n" + _STOCHASTIC_ACTING, 1)
-    for key, value in values.items():
-        text = text.replace(f"__{key}__", str(value) if isinstance(value, str) else describe(value))
+    text = fill(text, options, vision=vision, **extra)
     if options.stochastic and name == "workflow.md":
         text = text.rstrip() + _STOCHASTIC_INTRO
     if options.allow_unknown_cells and name == "workflow.md":

@@ -78,7 +78,7 @@ def hidden_model(root, *, step="State(s.n+1)", parse="State(2*o['frame'][0])", e
 def hidden_rig(tmp_path):
     coordinators = []
 
-    def make(lifecycle=Lifecycle.MULTI_INSTANCE, target=3, **options):
+    def make(lifecycle=Lifecycle.MULTI_INSTANCE, target=3, protocol="cwm", **options):
         root = tmp_path / str(len(coordinators))
         work = root / "workdir"
         work.mkdir(parents=True)
@@ -87,7 +87,7 @@ def hidden_rig(tmp_path):
             AgentConfig(AgentName.SCRIPTED),
             ProblemConfig("fake", seed=0, lifecycle=lifecycle),
             protocol=ProtocolConfig(
-                "cwm",
+                protocol,
                 {
                     "n_unique_observations_in_initial_collection": target,
                     "n_tmp_images_saved_per_exploration": 0,
