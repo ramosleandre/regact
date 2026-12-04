@@ -1,0 +1,8 @@
+# cwm until the first level is completed, then cwm_tool_with_feedback for the rest of the task,
+# with the same dataset, accepted CWM and conversation. Games with levels only.
+# Select with protocol=cwm_tool_after_level1. Every other key is cwm.yaml's.
+defaults:
+  - cwm
+  - _self_
+
+name: cwm_tool_after_level1

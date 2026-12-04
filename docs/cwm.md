@@ -192,6 +192,8 @@ With the comparison, every `RunController` result has a `world_model` field: `no
 
 The store records each change in a `cwm_out_of_date` event (version, reason, call, transition) beside the existing `cwm_accepted`, and each call's status in its exploration record. The agent reads one document, `docs/world_model.md`. `protocol.stochastic`, `protocol.allow_unknown_cells` and the planner are refused with these protocols. Code: `protocols/cwm_tool/`.
 
+`protocol=cwm_tool_after_level1` is `cwm` until the controller call in which the first level is completed (games with levels only), and `cwm_tool_with_feedback` from the end of that call to the end of the task, with the same dataset, accepted CWM and conversation. The agent gets `cwm`'s prompt and workspace; that call's result adds a `protocol_change` text describing the new rules, and the framework rewrites its own files (`framework/`, `docs/world_model.md` in place of the two phase documents), never `controller.py` or `world_model/`. If the call ended on a contradiction, the accepted version starts out of date. The switch is a `switched_to_cwm_tool` event, which a resume reads back.
+
 ## Additional CWM parameters
 
 For shared collection, execution, data, feedback and task settings, see the [complete shared parameter tables](managed_protocols.md#shared-protocol-parameters). These additional defaults come from [cwm.yaml](../src/regact/conf/protocol/cwm.yaml).

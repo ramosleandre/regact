@@ -174,6 +174,10 @@ class Workspace:
             for file in feature.templates(ctx):
                 self._write(file.relpath, file.content)
 
+    def write(self, files: Iterable[TemplateFile]) -> None:
+        for file in files:
+            self._write(file.relpath, file.content)
+
     def solution_path(self) -> str:
         """Absolute path to ``solution.py`` (written by the always-on ``Controller``)."""
         return os.path.abspath(os.path.join(self.root, "solution.py"))
