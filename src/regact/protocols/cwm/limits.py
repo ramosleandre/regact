@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import threading
 import time
 from collections.abc import Iterable
 
@@ -29,6 +30,11 @@ class AgentClock:
     def __init__(self, seconds: float | None) -> None:
         self.budget = seconds
         self.used = 0.0
+        self._lock = threading.Lock()  # a validation may run several workers on one clock
+
+    def charge(self, seconds: float) -> None:
+        with self._lock:
+            self.used += seconds
 
     def left(self) -> float:
         return float("inf") if self.budget is None else self.budget - self.used

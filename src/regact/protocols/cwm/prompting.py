@@ -34,7 +34,6 @@ _DESCRIPTIONS = {
     "world_model/model_state.py": 'define your class "State"',
     "world_model/model_transition.py": 'define your "step: State, action -> State"',
     "world_model/model_explain.py": '(optional) define your "explain: State, action, obs -> choices"',
-    "world_model/model_reset.py": '(optional) define your "reset: State, obs -> State"',
     "framework/cwm_stochastic.py": "run and score your stochastic CWM locally",
 }
 _LOCAL_HELPERS = """
@@ -55,12 +54,14 @@ _STOCHASTIC_INTRO = """
 
 _STOCHASTIC_ACTING = """
 **With a stochastic CWM, read this document with one change.** The CWM does not predict an observation before the action. After each real action, the framework *explains* the new observation: it looks for values of your `step`'s choices under which `render` gives exactly that observation, and the State they produce is carried on. Where this document says "prediction", read "the observation given by the most probable values of your choices". A step with no explanation is the contradiction described below. A step explained by a very unlikely value stops the call as a *surprise*, which you can tune from your controller. See "Stochastic world model" in `docs/modeling_phase.md`.
+
+**Looking ahead with your CWM.** Your controller may run the accepted CWM itself before choosing an action: import `rollout` and `sample_step` from `framework/cwm_stochastic.py` in `controller.py`. `rollout(state, policy, steps, rng)` samples one future of your model from a State, where `policy` is a list of actions or a function State -> action; `sample_step(state, action, rng)` samples one step. With `rng=random.Random(seed)` the outcomes are sampled; with `None` every choice takes its most probable value. For example, sample each candidate plan several times from the current State and play the first action of the plan whose futures end best (the player alive, a resource reached). This runs inside the call and counts against the limit of __CALL_SECONDS__ seconds per controller function call.
 """
 
 _STOCHASTIC_HELPERS = """
 ## Local helpers
 
-`framework/cwm_stochastic.py` runs your current workspace CWM locally; it submits nothing and takes no real action. `current_state()` returns the State your CWM gives for the live episode. `explain_step(state, action, obs)` does what the framework does for one recorded step and returns the explanation, its bits, or the best attempt when there is none. `sample_step(state, action, rng)` draws one outcome of `step`, for trying a plan in your model. `replay(episode_id)` explains a whole recorded episode and reports the bits per choice. Read their docstrings.
+`framework/cwm_stochastic.py` runs your current workspace CWM locally; it submits nothing and takes no real action. `current_state()` returns the State your CWM gives for the live episode. `explain_step(state, action, obs)` does what the framework does for one recorded step and returns the explanation, its bits, or the best attempt when there is none. `sample_step(state, action, rng)` draws one outcome of `step` and `rollout(state, policy, steps, rng)` a sampled future of several steps, for trying a plan in your model; these two also work inside a controller. `replay(episode_id)` explains a whole recorded episode and reports the bits per choice. Read their docstrings.
 """
 
 _EVALUATION = """
@@ -155,6 +156,12 @@ def fill(text: str, options: CwmConfig, *, vision: bool = False, **extra: str) -
         "ACTION_CAP": action_cap_sentence(options),
         "EXPLAIN_NODES": options.max_nodes_per_explanation,
         "SURPRISE_BITS": options.max_surprise_bits_per_choice,
+        "RECHECK": (
+            "\n\nAfter a refusal, the next check starts with the episodes of its counterexamples."
+            " If one of them still fails, the check stops there and reports only that failure."
+            if options.execution.recheck_counterexamples_first
+            else ""
+        ),
         **extra,
     }
     for key, value in values.items():

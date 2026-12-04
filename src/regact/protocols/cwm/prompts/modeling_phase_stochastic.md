@@ -17,7 +17,7 @@ A `step` that never calls `choose` is deterministic. `get_initial_state` and `re
 
 For each recorded transition, the framework looks for values of your choices under which `render(step(state, action, choose))` equals the recorded next observation exactly. These values are the step's *explanation*, and the State they give is the one carried on. The framework tries the most probable values first, for at most __EXPLAIN_NODES__ runs of `step` per transition.
 
-A transition with no explanation is a `prediction_mismatch`, as before. Its counterexample has an `explanation` field: `choices_given_probability_0` lists choices whose needed value your `dist` excludes, and `search_budget_reached` says the search stopped before trying everything. The predicted observation shown is the one from the most probable values.
+A transition with no explanation is a `prediction_mismatch`, as before. Its counterexample has an `explanation` field: `choices_given_probability_0` lists choices whose needed value your `dist` excludes, and `search_budget_reached` says the search stopped before trying everything. The predicted observation shown is the one from the most probable values.__RECHECK__
 
 ## Optional: `world_model/model_explain.py`
 
@@ -36,7 +36,6 @@ An explained step costs the sum of `-log2(probability)` over the values of its c
 Bits never refuse a model. An accepted result has a `bits` field:
 
 - `total`, `per_step`: what your model paid on the recorded experience.
-- `references_per_step.adaptive_frequencies`: your own explanations priced with frequencies counted as the data came in. Paying more than this means your probabilities are worse than counting.
 - `references_per_step.no_model`: a coder that knows nothing about the game and predicts each part of the observation from its previous value.
 - `calibration`: every value your choices could take, grouped by the probability you gave it (`declared_up_to` is the top of each group). `expected_to_happen` is the sum of those probabilities and `happened` is how many did happen. The two should be close in every group: `happened` far above means you call things rarer than they are, far below means you spread probability on things that do not happen.
 - `by_choice`: per choice group, its `uses`, the `bits` paid, how often each value was `observed` in your explanations, the average probability you `declared` for that value when it happened, and `excess_bits`, what declaring the observed frequencies would have saved. These compare values across uses, so they mean something when a choice's values mean the same thing every time (a direction, a change), not when they depend on the State (a position, an absolute level).
@@ -59,7 +58,3 @@ The call's feedback has a `bits` field: what the call's steps cost.
 ## What the State may hold
 
 The State is what you know, not the whole world. Something you have not seen yet can be absent from it, and its first appearance is then a choice. Remembering what you saw makes its next appearance free, so a State may keep a memory of the world. In this protocol a State may be large: up to __STATE_BYTES__ serialized bytes.
-
-## Optional: `world_model/model_reset.py`
-
-After a reset command a new episode begins. By default its first State is `get_initial_state(first observation)`, which forgets everything. `reset(state, obs) -> State` receives the State the previous episode ended in and the first observation of the new one, and returns the new State: keep in it whatever is still true after a reset. `render` of the State it returns must equal `obs`. It is used only when the previous episode was explained to its end.

@@ -182,8 +182,7 @@ def _episode(
                 """A State built from one observation alone, as at the start of an episode."""
                 if worker is None:
                     return obs
-                op = "start_state" if stochastic else "get_initial_state"
-                state = worker.call(op, obs=obs)
+                state = worker.call("get_initial_state", obs=obs)
                 if not matches(worker.call("render", state=state), obs):
                     raise _Unexplained
                 return state

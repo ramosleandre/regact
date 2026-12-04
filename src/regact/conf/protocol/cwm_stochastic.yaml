@@ -12,3 +12,6 @@ threshold_max_state_obs_size_ratio: 0.99
 max_state_bytes_always_allowed: 262144
 allow_unknown_cells: false  # render may answer UNKNOWN for parts of the frame
 threshold_max_unknown_cells_ratio: 0.9  # of the frame cells that change; only with allow_unknown_cells
+execution:
+  n_validation_workers: 4  # lives are independent: four checked at once
+  recheck_counterexamples_first: true

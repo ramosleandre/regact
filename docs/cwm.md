@@ -192,6 +192,10 @@ With the comparison, every `RunController` result has a `world_model` field: `no
 
 The store records each change in a `cwm_out_of_date` event (version, reason, call, transition) beside the existing `cwm_accepted`, and each call's status in its exploration record. The agent reads one document, `docs/world_model.md`. `protocol.stochastic`, `protocol.allow_unknown_cells` and the planner are refused with these protocols. Code: `protocols/cwm_tool/`.
 
+## Random games (`protocol=cwm_stochastic`)
+
+`step(state, action, choose)` names its random choices; a recorded step is accepted when some values of them reproduce it exactly (its explanation), and each explanation costs bits, reported but never refusing. The controller receives the State of that explanation, and may also sample futures of the accepted CWM while it plays (`rollout` and `sample_step` in `framework/cwm_stochastic.py`, within the controller's time limit). Episodes are independent, which makes two settings available: `execution.n_validation_workers` checks them in parallel (4 in `cwm_stochastic.yaml`; the summary is the one a single worker gives), and `execution.recheck_counterexamples_first` starts a check after a refusal with its counterexamples' episodes and stops at a failure there. The agent's document is `docs/modeling_phase.md`, section "Stochastic world model"; Crafter is the test bed ([envs/crafter.md](envs/crafter.md)).
+
 ## Additional CWM parameters
 
 For shared collection, execution, data, feedback and task settings, see the [complete shared parameter tables](managed_protocols.md#shared-protocol-parameters). These additional defaults come from [cwm.yaml](../src/regact/conf/protocol/cwm.yaml).

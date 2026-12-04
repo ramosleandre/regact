@@ -206,6 +206,17 @@ class ExperienceStore:
         ).fetchone()
         return None if row is None else cast(dict[str, Any], json.loads(row[0]))
 
+    def last_record_any(
+        self, kind: str, statuses: tuple[str, ...]
+    ) -> tuple[str, dict[str, Any]] | None:
+        """The most recent record of this kind with one of these statuses, and its status."""
+        row = self.db.execute(
+            f"SELECT status, payload FROM records WHERE kind=? AND status IN "
+            f"({','.join('?' * len(statuses))}) ORDER BY id DESC LIMIT 1",
+            (kind, *statuses),
+        ).fetchone()
+        return None if row is None else (str(row[0]), cast(dict[str, Any], json.loads(row[1])))
+
     def milestone_steps(self) -> list[dict[str, Any]]:
         """Every recorded step whose observation reports milestones, in order."""
         return [

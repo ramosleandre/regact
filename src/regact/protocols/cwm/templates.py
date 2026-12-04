@@ -51,10 +51,6 @@ class State:
             "world_model/model_explain.py",
             'def explain(state, action, obs):\n    """Optional. Values for some of step\'s choices, by name, read from the observed next\n    observation obs; the framework searches the others. Do not mutate the inputs."""\n    return {}\n',
         )
-        yield TemplateFile(
-            "world_model/model_reset.py",
-            'from world_model.model_initial_state import get_initial_state\n\n\ndef reset(state, obs):\n    """Optional. The State after a reset: state is the State the previous life ended in, obs\n    the first observation of the new one. Keep what is still true. Do not mutate the inputs."""\n    return get_initial_state(obs)\n',
-        )
 
 
 def templates(

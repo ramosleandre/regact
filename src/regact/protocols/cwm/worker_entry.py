@@ -209,11 +209,6 @@ def handle(request: dict[str, Any]) -> Any:
         if explain is None:
             return {}
         return choice_values(immutable_call(explain, decode(request["state"]), request["action"], request["obs"]))
-    if op == "start_state":
-        previous = request.get("previous")
-        if reset is None or previous is None:
-            return state_result(immutable_call(get_initial_state, request["obs"]))
-        return state_result(immutable_call(reset, decode(previous), request["obs"]))
     if op == "step" and STOCHASTIC:
         # outside validation: the likeliest outcome, or a sampled one when a seed is given
         seed = request.get("seed")
@@ -290,7 +285,7 @@ if __name__ == "__main__":
     # Mirror the agent workspace: one root, ordinary package imports, one State class.
     sys.path.insert(0, str(BUNDLE))
     wire = sys.stdout
-    STOCHASTIC, explain, reset = False, None, None
+    STOCHASTIC, explain = False, None
     try:
         with contextlib.redirect_stdout(sys.stderr):
             if len(sys.argv) < 4 or sys.argv[3] == "1":
@@ -302,8 +297,6 @@ if __name__ == "__main__":
                 STOCHASTIC = len(inspect.signature(step).parameters) == 3
                 if STOCHASTIC and (BUNDLE / "world_model" / "model_explain.py").exists():
                     explain = agent(load, "world_model.model_explain").explain
-                if STOCHASTIC and (BUNDLE / "world_model" / "model_reset.py").exists():
-                    reset = agent(load, "world_model.model_reset").reset
         wire.write(json.dumps({"ready": True, "seconds": spent}) + "\n")
         wire.flush()
     except BaseException as exc:

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import bisect
 import heapq
 import math
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from typing import Any
 
 from regact.protocols.cwm import limits as budgets
@@ -172,14 +175,13 @@ def choice_group(name: str) -> str:
 
 
 class Loss:
-    """Bits paid by a stochastic CWM for its explanations, per choice group, with two references
-    computed here: the same explanations priced with frequencies learned online (KT estimator),
-    and a model-free coder predicting each observation component from its previous value."""
+    """Bits paid by a stochastic CWM for its explanations, per choice group, with a reference
+    computed here: a model-free coder predicting each observation component from its previous
+    value."""
 
     def __init__(self) -> None:
         self.steps = 0
         self.total = 0.0
-        self.adaptive = 0.0
         self.no_model = 0.0
         self.groups: dict[str, dict[str, Any]] = {}
         self.surprises: list[dict[str, Any]] = []
@@ -195,9 +197,7 @@ class Loss:
                 other,
                 q,
             ) in ranked:  # reliability: do things given probability q happen q of the time?
-                bucket = self.calibration[
-                    min(len(_BUCKETS) - 1, sum(q > edge for edge in _BUCKETS[:-1]))
-                ]
+                bucket = self.calibration[bisect.bisect_left(_BUCKETS, q)]
                 bucket[0] += 1
                 bucket[1] += q
                 bucket[2] += other == value
@@ -205,9 +205,7 @@ class Loss:
                 choice_group(name), {"uses": 0, "bits": 0.0, "values": {}, "declared": {}}
             )
             key = canonical(value)
-            seen, n = group["values"].get(key, 0), group["uses"]
-            k = max(2, len(group["values"]) + (seen == 0))
-            self.adaptive -= math.log2((seen + 0.5) / (n + k / 2))
+            seen = group["values"].get(key, 0)
             group["uses"] += 1
             group["bits"] -= math.log2(p)
             group["values"][key] = seen + 1
@@ -231,8 +229,10 @@ class Loss:
         """What the model-free coder pays for one step, learning from it as it goes."""
         old, bits = dict(leaves(before)), 0.0
         for path, value in leaves(after):
-            counts = self._contexts.setdefault((path, canonical(old.get(path))), {})
-            key, n = canonical(value), sum(counts.values())
+            # leaves are JSON scalars: (type, value) separates them as their JSON text does
+            previous = old.get(path)
+            counts = self._contexts.setdefault((path, type(previous), previous), {})
+            key, n = (type(value), value), sum(counts.values())
             bits -= math.log2((counts.get(key, 0) + 0.5) / (n + _ALPHABET / 2))
             counts[key] = counts.get(key, 0) + 1
         return bits
@@ -261,10 +261,7 @@ class Loss:
             "steps": self.steps,
             "total": round(self.total, 1),
             "per_step": round(self.total / steps, 3),
-            "references_per_step": {
-                "adaptive_frequencies": round(self.adaptive / steps, 3),
-                "no_model": round(self.no_model / steps, 3),
-            },
+            "references_per_step": {"no_model": round(self.no_model / steps, 3)},
             "calibration": [
                 {
                     "declared_up_to": edge,
@@ -294,6 +291,8 @@ def validate(
     progress: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     explained_until: int | None = None,
     explainer: Worker | None = None,
+    spawn: Callable[[ExitStack], tuple[Worker, Worker | None]] | None = None,
+    first_episodes: list[int] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Replay every recorded episode in time order: get_initial_state on its first observation,
     then step carries the State, and render is checked against every recorded observation.
@@ -303,6 +302,11 @@ def validate(
 
     Returns the summary and, when the live episode was predicted to its end, the running state
     there (``{"state", "hash"}``) for single_instance exploration to continue from.
+
+    A stochastic CWM's episodes are independent: with ``spawn`` (opening one more worker and
+    explainer), ``execution.n_validation_workers`` check them at once, and their results are
+    merged in episode order, so the summary is the one a single worker gives. ``first_episodes``
+    are checked first, and a failure among them ends the check there.
     """
     summary: dict[str, Any] = {
         "accepted": False,
@@ -321,7 +325,6 @@ def validate(
     checked: list[int] = []  # observations render was checked against, for the unknown share
     # a stochastic State depends on what happened before, not only on the episode's own history
     repeated = set() if config.stochastic else store.repeated_histories()
-    previous_final: Any = None  # the State at the end of the previous episode, for reset()
     validated: dict[str, Any] = {}  # repeated history hash -> State there, validated once
     diverged: set[str] = set()  # repeated history hashes where a failure is already reported
 
@@ -361,119 +364,163 @@ def validate(
             entry.update(diagnostic_pointer(diagnostic))
         examples.append(entry)
 
-    def call(op: str, repeat: bool, where: dict[str, Any], **args: Any) -> Any:
-        value = worker.call(op, **args)
-        if repeat:
-            again = worker.call(op, **args)
-            if canonical(again) != canonical(value):
-                failure(
-                    "non_deterministic_model", {**where, "callback": op}, outputs=(value, again)
-                )
-        return value
+    def apply(event: tuple[Any, ...]) -> None:
+        """What one checked step adds to the summary, in the order a single worker meets it."""
+        kind, *args = event
+        if kind == "step":
+            summary["steps_checked"] += 1
+        elif kind == "failure":
+            failure(*args)
+        elif kind == "size":
+            oid, state, obs, unknown = args
+            add_state_size(
+                sizes,
+                oid,
+                state,
+                obs,
+                config.threshold_max_state_obs_size_ratio,
+                config.max_state_bytes_always_allowed,
+                unknown_bytes(unknown),
+            )
+        elif kind == "share":
+            assert share is not None
+            share.add(args[0])
+            checked.append(args[1])
+        else:
+            assert loss is not None
+            loss.add(*args)
 
-    def explains(
-        state: Any, obs: Any, kind: str, where: dict[str, Any], repeat: bool, before: Any = None
-    ) -> bool:
-        rendered = check_observation(call("render", repeat, where, state=state))
-        rendered, unknown = resolve(rendered, obs, config.allow_unknown_cells)
-        if canonical(rendered) != canonical(obs):
-            failure(kind, where, rendered, obs, states={"state_before": before, "state": state})
-            return False
-        if share is not None:
-            share.add(unknown)
-            checked.append(where["observation_id"])
-        add_state_size(
-            sizes,
-            where["observation_id"],
-            state,
-            obs,
-            config.threshold_max_state_obs_size_ratio,
-            config.max_state_bytes_always_allowed,
-            unknown_bytes(unknown),
-        )
-        return True
+    lock = threading.Lock()  # one store connection, read by every worker thread
 
-    def reached(history: str, state: Any, ok: bool = True) -> bool:
-        if history in repeated:
-            if ok:
-                validated[history] = state
-            else:
-                diverged.add(history)
-        return ok
+    def read(method: Callable[..., Any], *args: Any) -> Any:
+        with lock:
+            return method(*args)
 
-    live: dict[str, Any] | None = None
-    try:
-        for episode in store.episodes():
-            episode_id = episode["episode_id"]
+    def check_episode(
+        worker: Worker,
+        explainer: Worker | None,
+        episode: dict[str, Any],
+        emit: Callable[[tuple[Any, ...]], None],
+    ) -> tuple[Any, bool]:
+        """Replay one episode; returns the State it ends in and whether it was predicted to its
+        end. ``emit`` receives what each step adds to the summary."""
+
+        def call(op: str, repeat: bool, where: dict[str, Any], **args: Any) -> Any:
+            value = worker.call(op, **args)
+            if repeat:
+                again = worker.call(op, **args)
+                if canonical(again) != canonical(value):
+                    where = {**where, "callback": op}
+                    emit(("failure", "non_deterministic_model", where, None, None, (value, again)))
+            return value
+
+        def explains(
+            state: Any,
+            obs: Any,
+            kind: str,
+            where: dict[str, Any],
+            repeat: bool,
+            before: Any = None,
+        ) -> bool:
+            rendered = check_observation(call("render", repeat, where, state=state))
+            rendered, unknown = resolve(rendered, obs, config.allow_unknown_cells)
+            if canonical(rendered) != canonical(obs):
+                states = {"state_before": before, "state": state}
+                emit(("failure", kind, where, rendered, obs, None, states))
+                return False
+            if share is not None:
+                emit(("share", unknown, where["observation_id"]))
+            emit(("size", where["observation_id"], state, obs, unknown))
+            return True
+
+        def reached(history: str, state: Any, ok: bool = True) -> bool:
+            if history in repeated:
+                if ok:
+                    validated[history] = state
+                else:
+                    diverged.add(history)
+            return ok
+
+        episode_id = episode["episode_id"]
+        where: dict[str, Any] = {
+            "episode_id": episode_id,
+            "step": 0,
+            "observation_id": episode["initial_obs_id"],
+        }
+        if episode["start_hash"] in validated:
+            state, alive = validated[episode["start_hash"]], True
+        elif episode["start_hash"] in diverged:
+            state, alive = None, False
+        else:
+            start = read(store.observation, episode["initial_obs_id"])
+            state = call("get_initial_state", not config.stochastic, where, obs=start)
+            alive = reached(
+                episode["start_hash"],
+                state,
+                explains(state, start, "reconstruction_mismatch", where, True),
+            )
+        before = episode["initial_obs_id"]
+        for item in read(store.episode_steps, episode_id) if alive else []:
+            emit(("step",))
+            if item["history_hash"] in validated:
+                state = validated[item["history_hash"]]
+                before = item["after_obs_id"]
+                continue
+            if item["history_hash"] in diverged:
+                alive = False
+                break
             where = {
                 "episode_id": episode_id,
-                "step": 0,
-                "observation_id": episode["initial_obs_id"],
+                "step": item["step_index"] + 1,
+                "from_observation_id": before,
+                "action": item["action"],
+                "observation_id": item["after_obs_id"],
+                "transition_id": item["transition_id"],
             }
-            if episode["start_hash"] in validated:
-                state, alive = validated[episode["start_hash"]], True
-            elif episode["start_hash"] in diverged:
-                state, alive = None, False
+            if explained_until is not None:
+                where["explained_by_previous_version"] = item["step_event_id"] <= explained_until
+            before = item["after_obs_id"]
+            repeat = item["step_index"] % _REPEAT_EVERY == 0
+            before_state = state
+            observed = read(store.observation, item["after_obs_id"])
+            if loss is None:
+                state = call("step", repeat, where, state=state, action=item["action"])
             else:
-                start = store.observation(episode["initial_obs_id"])
-                if config.stochastic:
-                    state = worker.call("start_state", previous=previous_final, obs=start)
-                else:
-                    state = call("get_initial_state", True, where, obs=start)
-                alive = reached(
-                    episode["start_hash"],
-                    state,
-                    explains(state, start, "reconstruction_mismatch", where, True),
-                )
-            before = episode["initial_obs_id"]
-            for item in store.episode_steps(episode_id) if alive else []:
-                summary["steps_checked"] += 1
-                if item["history_hash"] in validated:
-                    state = validated[item["history_hash"]]
-                    before = item["after_obs_id"]
-                    continue
-                if item["history_hash"] in diverged:
-                    alive = False
-                    break
-                where = {
-                    "episode_id": episode_id,
-                    "step": item["step_index"] + 1,
-                    "from_observation_id": before,
-                    "action": item["action"],
-                    "observation_id": item["after_obs_id"],
-                    "transition_id": item["transition_id"],
-                }
-                if explained_until is not None:
-                    where["explained_by_previous_version"] = (
-                        item["step_event_id"] <= explained_until
-                    )
-                before = item["after_obs_id"]
-                repeat = item["step_index"] % _REPEAT_EVERY == 0
-                before_state = state
-                observed = store.observation(item["after_obs_id"])
-                if loss is None:
-                    state = call("step", repeat, where, state=state, action=item["action"])
-                else:
-                    advanced = advance(worker, explainer, state, item["action"], observed, config)
-                    state = advanced["state"]
-                    where = {**where, **explanation_note(advanced)}
-                ok = explains(state, observed, "prediction_mismatch", where, repeat, before_state)
-                if ok and loss is not None and not advanced["explained"]:
-                    # the right observation, through a choice the model gives probability 0
-                    states = {"state_before": before_state, "state": state}
-                    failure("prediction_mismatch", where, observed, observed, states=states)
-                    ok = False
-                if ok and loss is not None:
-                    loss.add(
-                        advanced, where, store.observation(where["from_observation_id"]), observed
-                    )
-                if not reached(item["history_hash"], state, ok):
-                    alive = False  # the rest of this episode cannot be predicted from here
-                    break
-            if episode_id == live_episode and alive:
-                live = {"state": state, "hash": store.last_hash(episode_id)}
-            previous_final = state if alive else None
+                advanced = advance(worker, explainer, state, item["action"], observed, config)
+                state = advanced["state"]
+                where = {**where, **explanation_note(advanced)}
+            ok = explains(state, observed, "prediction_mismatch", where, repeat, before_state)
+            if ok and loss is not None and not advanced["explained"]:
+                # the right observation, through a choice the model gives probability 0
+                states = {"state_before": before_state, "state": state}
+                emit(("failure", "prediction_mismatch", where, observed, observed, None, states))
+                ok = False
+            if ok and loss is not None:
+                from_obs = read(store.observation, where["from_observation_id"])
+                emit(("loss", advanced, where, from_obs, observed))
+            if not reached(item["history_hash"], state, ok):
+                alive = False  # the rest of this episode cannot be predicted from here
+                break
+        return state, alive
+
+    episodes = store.episodes()
+    if first_episodes:
+        first = [e for e in episodes if e["episode_id"] in first_episodes]
+        episodes = first + [e for e in episodes if e["episode_id"] not in first_episodes]
+    priority = {e["episode_id"] for e in episodes} & set(first_episodes or [])
+    workers = config.execution.n_validation_workers if spawn is not None else 1  # see config
+    live: dict[str, Any] | None = None
+    try:
+        # apply writes diagnostics while other workers may still be reading the store
+        for episode, (state, alive) in _checked(
+            episodes, workers, worker, explainer, spawn, check_episode, lambda e: read(apply, e)
+        ):
+            if episode["episode_id"] == live_episode and alive:
+                live = {"state": state, "hash": read(store.last_hash, episode["episode_id"])}
             summary["episodes_checked"] += 1
+            if episode["episode_id"] in priority and summary["failures"]:
+                summary["stopped_at_first_episodes"] = True
+                break
         for key in (*SIZE_KEYS, "smallest_state", "largest_state"):
             if key in sizes:
                 summary[key] = sizes[key]
@@ -505,6 +552,93 @@ def validate(
     summary["complete"] = True
     summary["accepted"] = not summary["failures"]
     return summary, live
+
+
+class _Stopped(Exception):
+    """The merge needs no more episodes: a worker abandons the one it is checking."""
+
+
+def _checked(
+    episodes: list[dict[str, Any]],
+    n_workers: int,
+    worker: Worker,
+    explainer: Worker | None,
+    spawn: Callable[[ExitStack], tuple[Worker, Worker | None]] | None,
+    check_episode: Callable[..., tuple[Any, bool]],
+    apply: Callable[[tuple[Any, ...]], None],
+) -> Iterator[tuple[dict[str, Any], tuple[Any, bool]]]:
+    """Each episode with its check's result, in order, its summary events applied before it is
+    yielded. With several workers, episodes are checked ahead of the merge, at most two per
+    worker ahead; an error is raised where a single worker would have met it."""
+    if n_workers <= 1 or spawn is None or len(episodes) <= 1:
+        for episode in episodes:
+            yield episode, check_episode(worker, explainer, episode, apply)
+        return
+    done: dict[int, tuple[list[tuple[Any, ...]], Any, BaseException | None]] = {}
+    turn = threading.Condition()
+    claimed, merged, stop = [0], [0], [False]
+
+    def run(own: tuple[Worker, Worker | None] | None) -> None:
+        with ExitStack() as stack:
+            failed: BaseException | None = None
+            try:
+                pair = own or spawn(stack)
+            except BaseException as exc:  # reported at the next episode this worker would take
+                pair, failed = None, exc
+            while True:
+                with turn:
+                    turn.wait_for(lambda: stop[0] or claimed[0] - merged[0] < 2 * n_workers)
+                    if stop[0] or claimed[0] >= len(episodes):
+                        return
+                    index = claimed[0]
+                    claimed[0] += 1
+                events: list[tuple[Any, ...]] = []
+
+                def emit(event: tuple[Any, ...], events: list[tuple[Any, ...]] = events) -> None:
+                    if stop[0]:
+                        raise _Stopped
+                    events.append(event)
+
+                result, error = None, None
+                if pair is None:
+                    error = failed
+                else:
+                    try:
+                        result = check_episode(pair[0], pair[1], episodes[index], emit)
+                    except _Stopped:
+                        return
+                    except BaseException as exc:
+                        error = exc
+                with turn:
+                    done[index] = (events, result, error)
+                    turn.notify_all()
+                if error is not None:
+                    return
+
+    threads = [
+        threading.Thread(target=run, args=((worker, explainer) if i == 0 else None,), daemon=True)
+        for i in range(min(n_workers, len(episodes)))
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        for index, episode in enumerate(episodes):
+            with turn:
+                turn.wait_for(lambda index=index: index in done)
+                events, result, error = done.pop(index)
+                merged[0] += 1
+                turn.notify_all()
+            for event in events:
+                apply(event)
+            if error is not None:
+                raise error
+            yield episode, result
+    finally:
+        with turn:
+            stop[0] = True
+            turn.notify_all()
+        for thread in threads:
+            thread.join()
 
 
 def explanation_note(advanced: dict[str, Any]) -> dict[str, Any]:

@@ -138,7 +138,15 @@ def build_app(experiment_dir: str, only: set[str] | None = None) -> FastAPI:
                     result["progress"] = cwm_viewer.progress(
                         root / name, problem, task, state.get("progress"), trace
                     )
-                if "novel_prediction" in state:  # the protocol compares real steps with a CWM
+                bits = ((state.get("accepted_cwm") or {}).get("validation") or {}).get("bits")
+                if (state.get("config") or {}).get("stochastic"):
+                    # a stochastic CWM predicts no observation before the step; it pays bits
+                    if bits:
+                        result["cwm_bits_per_step"] = {
+                            "model": bits["per_step"],
+                            "no_model": bits["references_per_step"]["no_model"],
+                        }
+                elif "novel_prediction" in state:  # the protocol compares real steps with a CWM
                     with contextlib.suppress(Exception), cwm_viewer.database(root / name) as db:
                         result["novel_prediction"] = novel_prediction(db)
         return result

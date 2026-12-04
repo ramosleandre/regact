@@ -195,6 +195,11 @@ def present(name: str, r: dict[str, Any], c: CwmConfig, limits: LimitsConfig) ->
                 else "Validation did not finish. Correct the reported problem and submit again."
             )
         )
+        if r.get("stopped_at_first_episodes"):
+            message += (
+                " The check started with the episodes of your previous counterexamples and stopped"
+                " at this failure; the other episodes were not checked."
+            )
         out = {
             "status": status,
             "message": message,

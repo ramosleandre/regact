@@ -24,6 +24,7 @@ from regact.protocols.cwm.feedback import present
 from regact.protocols.cwm.viewer import Playback
 from regact.protocols.registry import build_protocol
 from test_cwm_protocol import Native, Problem, exploration, model
+from test_cwm_protocol import model as deterministic_model
 
 pytestmark = pytest.mark.integration
 
@@ -600,6 +601,118 @@ def test_a_step_reached_through_an_impossible_choice_is_a_mismatch(make_rig, mon
     assert result["failures"] == {"prediction_mismatch": result["failures"]["prediction_mismatch"]}
     note = result["counterexamples"][0]["explanation"]
     assert note["choices_given_probability_0"] == ["k"]
+
+
+LOOK_AHEAD = (
+    '"""Look ahead in the accepted CWM."""\n'
+    "import random\n"
+    "from framework.cwm_stochastic import rollout\n"
+    "class C:\n"
+    "    def act(self, state):\n"
+    "        likeliest = rollout(state, [1, 1], 5)\n"
+    "        assert [a for a, _ in likeliest] == [1, 1] and likeliest[-1][1].n == state.n + 2\n"
+    "        futures = [rollout(state, lambda s: 1, 2, random.Random(i)) for i in range(200)]\n"
+    "        assert {f[-1][1].n - state.n for f in futures} == {2, 3, 4}\n"
+    "        self.done = True\n"
+    "        return 1\n"
+    "    def is_done(self, state): return getattr(self, 'done', False)\n"
+    "def get_controller(): return C()\n"
+)
+
+
+def test_a_controller_samples_futures_of_the_accepted_stochastic_cwm(make_rig, monkeypatch):
+    deterministic = model
+
+    def stochastic_model(root):
+        deterministic(root)
+        (root / "world_model/model_transition.py").write_text(
+            "from world_model.model_state import State\n"
+            "def step(s, a, choose):\n"
+            "    return State(s.n + choose('d', {1: 0.75, 2: 0.25}))\n"
+        )
+
+    monkeypatch.setitem(globals(), "model", stochastic_model)
+    c = make_rig("cwm", problem=HeldOutProblem(), stochastic=True)
+    (c.workdir / "controller.py").write_text(LOOK_AHEAD)
+    result = c.tool("RunController", {})
+    assert result["real_actions"] == 1 and "error" not in result, result
+    assert "predicted_novel_observations" not in result  # a stochastic CWM predicts nothing
+    assert result["cwm_calls_in_controller"] == ["rollout"]
+    assert "cwm_calls_in_controller" not in present("RunController", result, c.options, c.config.limits)
+    (c.workdir / "final_controller.py").write_text(LOOK_AHEAD)
+    c.close("tool_call_limit")
+    episodes = json.loads((c.root / "evaluation.json").read_text())["episodes"]
+    assert [e["actions"] for e in episodes] == [1, 1], episodes
+    status = json.loads((c.root / "status.json").read_text())
+    assert "novel_prediction" not in status
+    bits = status["accepted_cwm"]["validation"]["bits"]
+    assert set(bits["references_per_step"]) == {"no_model"}
+
+
+def _stochastic(root, rule="s.n + choose('d', {1: 0.75, 2: 0.25})"):
+    deterministic_model(root)
+    (root / "world_model/model_transition.py").write_text(
+        "from world_model.model_state import State\n"
+        f"def step(s, a, choose):\n    return State({rule})\n"
+    )
+
+
+def _played_lives(make_rig, **execution):
+    """Four lives with a stochastic CWM; the game is solved at n = 6, so three steps per call."""
+    c = make_rig("cwm", stochastic=True, execution=execution)
+    for _ in range(3):
+        exploration(c, (1, 1, 1))
+        c.tool("RunController", {})
+        c.tool("ResetEnvironment", {})
+    return c
+
+
+def _check(c, rule):
+    _stochastic(c.workdir, rule)
+    result = c.tool("UpdateCodeWorldModel", {})
+    drop = {"seconds", "model_seconds", "dataset_version"}
+    return {k: v for k, v in result.items() if k not in drop}
+
+
+# Wrong from n = 2: each of the first three lives fails once, the fourth has no step.
+WRONG_LATE = "s.n + choose('d', {1: 0.75, 2: 0.25}) if s.n < 2 else s.n + 5"
+
+
+def test_several_workers_check_stochastic_lives_with_the_same_result(make_rig, monkeypatch):
+    monkeypatch.setitem(globals(), "model", _stochastic)
+    one, four = (_played_lives(make_rig, n_validation_workers=n) for n in (1, 4))
+    assert len(one.store.episodes()) == 4
+    raises = "1 // 0 if s.n == 2 else s.n + choose('d', {1: 0.75, 2: 0.25})"
+    for rule in ("s.n + choose('d', {1: 0.75, 2: 0.25})", WRONG_LATE, raises):
+        assert _check(one, rule) == _check(four, rule)
+    assert "ZeroDivisionError" in _check(four, raises)["error"]
+    refused = _check(four, WRONG_LATE)
+    assert refused["failures"] == {"prediction_mismatch": 3}
+    assert "stopped_at_first_episodes" not in refused
+
+
+def test_a_counterexample_that_still_fails_is_reported_first_and_alone(make_rig, monkeypatch):
+    monkeypatch.setitem(globals(), "model", _stochastic)
+    c = _played_lives(make_rig, n_validation_workers=2, recheck_counterexamples_first=True)
+    first = _check(c, WRONG_LATE)  # the last check accepted: everything is checked
+    assert first["episodes_checked"] == 4 and first["failures"] == {"prediction_mismatch": 3}
+    again = _check(c, WRONG_LATE)
+    assert again["stopped_at_first_episodes"] and again["episodes_checked"] == 1
+    assert again["counterexamples"][0]["episode_id"] == first["counterexamples"][0]["episode_id"]
+    shown = present("UpdateCodeWorldModel", again, c.options, c.config.limits)
+    assert "stopped" in shown["message"]
+    assert _check(c, "s.n + choose('d', {1: 0.75, 2: 0.25})")["accepted"]
+
+
+def test_several_validation_workers_need_a_stochastic_cwm():
+    with pytest.raises(ValueError, match="n_validation_workers"):
+        build_protocol(
+            RunConfig(
+                AgentConfig(AgentName.SCRIPTED),
+                ProblemConfig("fake"),
+                protocol=ProtocolConfig("cwm", {"execution": {"n_validation_workers": 2}}),
+            )
+        )
 
 
 class UnseenNative(Native):

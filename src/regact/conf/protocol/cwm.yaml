@@ -29,6 +29,8 @@ execution:
   max_seconds_per_UpdateCodeWorldModel_per_1000_steps: 30  # more for long recorded runs
   max_seconds_per_RunController: 90  # < the agents' 120 s shell timeout
   max_memory_mb: 2048
+  n_validation_workers: 1  # more needs stochastic: episodes checked at once
+  recheck_counterexamples_first: false  # after a refusal, its episodes first, stop at a failure
 feedback:
   max_counterexamples: 5
   max_diff_items: 6  # values listed per field
