@@ -429,6 +429,10 @@ function metricSpecs(games) {
   if (games.some((g) => g.metrics.novel_prediction))
     specs.push({ key: "novel_prediction", label: "New observations predicted", fmt: pct, def: true,
       get: (m) => m.novel_prediction && m.novel_prediction.rate });
+  // A stochastic CWM: the bits its last accepted version pays per recorded step (lower is better).
+  if (games.some((g) => g.metrics.cwm_bits_per_step))
+    specs.push({ key: "cwm_bits_per_step", label: "CWM bits per step", fmt: fmt, def: true,
+      get: (m) => m.cwm_bits_per_step && m.cwm_bits_per_step.model });
   // The problem's progress (ARC: levels completed) as a curve over what each run spent.
   const prog = games.map((g) => g.metrics.progress).find((p) => p && p.label);
   if (prog) specs.push({ key: "progress", label: prog.label + " over the run", curve: true, def: true });

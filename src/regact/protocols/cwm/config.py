@@ -28,6 +28,10 @@ class ExecutionConfig:
     max_seconds_per_UpdateCodeWorldModel_per_1000_steps: float | None = 30
     max_seconds_per_RunController: float | None = 90
     max_memory_mb: int | None = 2048  # MiB
+    # Stochastic CWMs only, whose episodes are independent: workers checking episodes at once.
+    n_validation_workers: int = 1
+    # After a refusal, check its counterexamples' episodes first and stop at a failure there.
+    recheck_counterexamples_first: bool = False
 
 
 @dataclass
@@ -100,6 +104,7 @@ class CwmConfig:
                     "enabled",
                     "stochastic",
                     "allow_unknown_cells",
+                    "recheck_counterexamples_first",
                 ):
                     if type(value) is not bool:
                         raise ValueError(f"{prefix}{key} must be a boolean")
@@ -121,6 +126,11 @@ class CwmConfig:
                         raise ValueError(f"{prefix}{key} must be an integer")
 
         validate(dataclasses.asdict(config), "protocol.")
+        if config.execution.n_validation_workers > 1 and not config.stochastic:
+            raise ValueError(
+                "protocol.execution.n_validation_workers > 1 needs protocol.stochastic=true: "
+                "a deterministic check reuses States across episodes"
+            )
         if not config.exp_buffer:
             raise ValueError(
                 "protocol=cwm needs protocol.exp_buffer=true: the CWM is built from, and "

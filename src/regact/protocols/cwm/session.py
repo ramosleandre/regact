@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import ast
 import math
 
 import time
 from contextlib import ExitStack
+from pathlib import Path
 from typing import Any
 
 from regact.envclient.obs import Obs
@@ -36,6 +38,27 @@ from regact.protocols.managed.session import (
 )
 
 
+_LOOK_AHEAD = ("rollout", "sample_step")  # framework/cwm_stochastic.py's controller helpers
+
+
+def model_calls(bundle: Path) -> list[str]:
+    """The look-ahead helpers a controller bundle calls, read from its source."""
+    found: set[str] = set()
+    for path in bundle.rglob("*.py"):
+        if path.relative_to(bundle).as_posix() == "framework/cwm_stochastic.py":
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (SyntaxError, UnicodeDecodeError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+                if name in _LOOK_AHEAD:
+                    found.add(name)
+    return sorted(found)
+
+
 class Coordinator(ManagedCoordinator):
     """CWM validation and planning on top of the shared managed environment."""
 
@@ -43,7 +66,10 @@ class Coordinator(ManagedCoordinator):
     initial_phase = MODELING
     uses_model = True
     gated = True
-    compares = True
+
+    @property
+    def compares(self) -> bool:  # a stochastic CWM explains a step after it, predicts none
+        return not self.options.stochastic
 
     online_bits = [0, 0.0]  # real steps explained during acting, and what they cost
 
@@ -75,8 +101,8 @@ class Coordinator(ManagedCoordinator):
     def model_files(self) -> list[str]:
         if not self.options.stochastic:
             return MODEL_FILES
-        optional = [f"world_model/model_{part}.py" for part in ("explain", "reset")]
-        return [*MODEL_FILES, *(name for name in optional if (self.workdir / name).exists())]
+        explain = "world_model/model_explain.py"
+        return [*MODEL_FILES, *([explain] if (self.workdir / explain).exists() else [])]
 
     def open_model(self, stack, model, clock):
         seconds = self.options.execution.max_seconds_per_RunController
@@ -124,10 +150,6 @@ class Coordinator(ManagedCoordinator):
         advanced = advance(worker, self.explainer, state, action, obs, self.options)
         return advanced["state"], advanced
 
-    def after_reset(self):
-        # the State the life ended in, for the model's reset(); None when it was not explained
-        self.previous_final = self.running["state"] if self.running is not None else None
-
     def predict(self, worker, state, action):
         if self.options.stochastic:
             self._pending = (worker, state, action)  # explained once the real step is known
@@ -146,6 +168,8 @@ class Coordinator(ManagedCoordinator):
         return "surprise" if self.surprise is not None else None
 
     def annotate_run(self, result):
+        if self.options.stochastic:  # for the analysis only: present() never shows it
+            result["cwm_calls_in_controller"] = model_calls(self.root / "bundles" / result["bundle"])
         if self.options.stochastic and self.call_bits:
             self.online_bits = [
                 self.online_bits[0] + len(self.call_bits),
@@ -213,12 +237,7 @@ class Coordinator(ManagedCoordinator):
         if done is None and anchor != episode["start_hash"]:
             oid = episode["initial_obs_id"]
             start = self.store.observation(oid)
-            first = (
-                worker.call("start_state", previous=getattr(self, "previous_final", None), obs=start)
-                if self.options.stochastic
-                else worker.call("get_initial_state", obs=start)
-            )
-            state = self._explained(worker, first, start, oid)
+            state = self._explained(worker, worker.call("get_initial_state", obs=start), start, oid)
         else:
             assert self.running is not None
             state = self.running["state"]
@@ -270,17 +289,17 @@ class Coordinator(ManagedCoordinator):
         seconds = self.validation_budget()
         clock = budgets.AgentClock(seconds)
         started = time.monotonic()
-        with ExitStack() as stack:
-            worker = stack.enter_context(
-                self.worker(bundle, seconds, "per UpdateCodeWorldModel", clock=clock)
-            )
-            explainer = (
-                stack.enter_context(
+
+        def spawn(stack: ExitStack) -> tuple[Worker, Worker | None]:
+            def one() -> Worker:
+                return stack.enter_context(
                     self.worker(bundle, seconds, "per UpdateCodeWorldModel", clock=clock)
                 )
-                if self.options.stochastic
-                else None
-            )
+
+            return one(), one() if self.options.stochastic else None
+
+        with ExitStack() as stack:
+            worker, explainer = spawn(stack)
             summary, live = validate(
                 worker,
                 self.store,
@@ -289,6 +308,8 @@ class Coordinator(ManagedCoordinator):
                 progress=self.step_progress,
                 explained_until=(self.accepted or {}).get("explained_until"),
                 explainer=explainer,
+                spawn=spawn if self.options.stochastic else None,
+                first_episodes=self._refused_episodes(),
             )
         self.save_diagnostic_images(summary["counterexamples"])
         record = {
@@ -317,6 +338,16 @@ class Coordinator(ManagedCoordinator):
             self.change_phase(EXPLORATION, "model_accepted")
             self.event("cwm_accepted", cwm_version=version)
         return {**summary, "cwm_version": self.accepted["cwm_version"] if self.accepted else None}
+
+    def _refused_episodes(self) -> list[int]:
+        """The episodes of the last check's counterexamples, when it refused the CWM."""
+        if not self.options.execution.recheck_counterexamples_first:
+            return []
+        last = self.store.last_record_any("validation", ("accepted", "rejected"))
+        if last is None or last[0] != "rejected":
+            return []
+        examples = last[1].get("validation", {}).get("counterexamples", [])
+        return list(dict.fromkeys(e["episode_id"] for e in examples if "episode_id" in e))
 
     def planning_start(self, worker: Worker, start: dict[str, Any]) -> Any:
         """Where a plan starts: the live state in single_instance, the initial observation's State

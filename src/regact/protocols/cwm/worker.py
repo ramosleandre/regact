@@ -146,7 +146,7 @@ class Worker:
         reported = (reply or {}).get("seconds")
         if isinstance(reported, (int, float)) and not isinstance(reported, bool):
             elapsed = min(max(float(reported), 0.0), elapsed)
-        self.clock.used += elapsed
+        self.clock.charge(elapsed)
 
     def _next_limit(self) -> float:
         """Wall limit of the next callback: max_seconds_per_call, or what the clock has left."""

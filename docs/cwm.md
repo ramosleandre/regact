@@ -194,6 +194,10 @@ The store records each change in a `cwm_out_of_date` event (version, reason, cal
 
 `protocol=cwm_tool_after_level1` is `cwm` until the controller call in which the first level is completed (games with levels only), and `cwm_tool_with_feedback` from the end of that call to the end of the task, with the same dataset, accepted CWM and conversation. The agent gets `cwm`'s prompt and workspace; that call's result adds a `protocol_change` text describing the new rules, and the framework rewrites its own files (`framework/`, `docs/world_model.md` in place of the two phase documents), never `controller.py` or `world_model/`. If the call ended on a contradiction, the accepted version starts out of date. The switch is a `switched_to_cwm_tool` event, which a resume reads back.
 
+## Random games (`protocol=cwm_stochastic`)
+
+`step(state, action, choose)` names its random choices; a recorded step is accepted when some values of them reproduce it exactly (its explanation), and each explanation costs bits, reported but never refusing. The controller receives the State of that explanation, and may also sample futures of the accepted CWM while it plays (`rollout` and `sample_step` in `framework/cwm_stochastic.py`, within the controller's time limit). Episodes are independent, which makes two settings available: `execution.n_validation_workers` checks them in parallel (4 in `cwm_stochastic.yaml`; the summary is the one a single worker gives), and `execution.recheck_counterexamples_first` starts a check after a refusal with its counterexamples' episodes and stops at a failure there. The agent's document is `docs/modeling_phase.md`, section "Stochastic world model"; Crafter is the test bed ([envs/crafter.md](envs/crafter.md)).
+
 ## Additional CWM parameters
 
 For shared collection, execution, data, feedback and task settings, see the [complete shared parameter tables](managed_protocols.md#shared-protocol-parameters). These additional defaults come from [cwm.yaml](../src/regact/conf/protocol/cwm.yaml).
