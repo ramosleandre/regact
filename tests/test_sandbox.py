@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from regact.security import runtime
 from regact.security.contract import CONTRACT, Invariant
 from regact.security.probe import run_probe
 from regact.security.runtime import (
@@ -174,6 +175,68 @@ def test_deny_read_carves_game_packages_out_of_the_allowed_venv() -> None:
     # bwrap mounts an empty tmpfs over each existing deny path (/usr exists here).
     bw = wrap_argv(SandboxRuntime.BWRAP, ["x"], workdir="/tmp/wd", deny_read=["/usr"])
     assert "--tmpfs /usr" in " ".join(bw)
+
+
+def test_apptainer_binds_the_bwrap_allowlist_into_its_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runtime, "_apptainer_image", "/images/agent.sif")
+    package = tmp_path / "venv"
+    (package / "minigrid").mkdir(parents=True)
+    out = wrap_argv(
+        SandboxRuntime.APPTAINER,
+        ["claude"],
+        workdir=str(tmp_path / "wd"),
+        allow_read=[str(package)],
+        deny_egress=False,
+        deny_read=[str(package / "minigrid")],
+        workdir_alias=AGENT_WORKDIR,
+    )
+    binds = [out[i + 1] for i, arg in enumerate(out) if arg == "--bind"]
+    assert f"{os.path.realpath(tmp_path / 'wd')}:{AGENT_WORKDIR}:rw" in binds
+    assert f"{package}:{package}:ro" in binds
+    carve = next(bind for bind in binds if bind.endswith(f":{package / 'minigrid'}:ro"))
+    assert binds.index(carve) > binds.index(f"{package}:{package}:ro")  # mounted over its parent
+    assert "/etc:/etc:ro" not in binds and "/bin:/bin:ro" not in binds  # the image's own
+    assert "bind-paths" in out[out.index("--no-mount") + 1]  # the site's /p/project etc.
+    assert "--network" not in out and out[out.index("/images/agent.sif") + 1] == "/bin/sh"
+    assert out[-1] == "claude"
+    isolated = wrap_argv(SandboxRuntime.APPTAINER, ["x"], workdir="/tmp/wd", deny_egress=True)
+    assert isolated[isolated.index("--network") + 1] == "none"
+
+
+def test_apptainer_without_an_image_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runtime, "_apptainer_image", None)
+    with pytest.raises(RuntimeError, match="apptainer_image"):
+        wrap_argv(SandboxRuntime.APPTAINER, ["x"], workdir="/tmp/wd")
+
+
+def test_apptainer_restores_path_and_home_inside_the_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Apptainer replaces PATH and HOME with its own; the agent must still get the launcher's."""
+    image = tmp_path / "agent.sif"
+    image.touch()
+    fake = tmp_path / "bin" / "apptainer"
+    fake.parent.mkdir()
+    fake.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        f"payload = sys.argv[sys.argv.index({str(image)!r}) + 1:]\n"
+        "env = {k: v for k, v in os.environ.items() if k not in ('PATH', 'HOME')}\n"
+        "os.execve(payload[0], payload, {**env, 'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent'})\n"
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(runtime, "_apptainer_image", str(image))
+    argv = wrap_argv(
+        SandboxRuntime.APPTAINER,
+        ["/bin/sh", "-c", 'echo "$PATH|$HOME|$(env | grep -c REGACT_SANDBOX_)"'],
+        workdir=str(tmp_path),
+    )
+    env = {**os.environ, "PATH": f"/agent/bin:{os.environ['PATH']}", "HOME": "/agent/home"}
+    result = subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
+    assert result.stdout.strip() == f"{env['PATH']}|/agent/home|0", result.stderr
 
 
 @pytest.mark.skipif(not hasattr(os, "sched_getaffinity"), reason="Linux CPU affinity")

@@ -53,6 +53,7 @@ from regact.security.egress_proxy import EgressProxy
 from regact.security.netbridge import LoopbackMirror
 from regact.security.runtime import (
     AGENT_WORKDIR,
+    NAMESPACED,
     SandboxRuntime,
     Wrapper,
     cpu_cap_prefix,
@@ -61,6 +62,7 @@ from regact.security.runtime import (
     neutral_workdir,
     renames_into,
     resolve,
+    set_apptainer_image,
 )
 from regact.session.state import ExperimentState
 from regact.tools.base import LoggingTool, Tool
@@ -388,6 +390,11 @@ async def run_task(
             "sandbox=true but no sandbox backend is usable on this host; "
             "enable one (bwrap on Linux, seatbelt on macOS) or set sandbox=false"
         )
+    set_apptainer_image(config.sandbox_opts.get("apptainer_image"))
+    if requested_runtime is SandboxRuntime.APPTAINER and not config.sandbox_opts.get(
+        "apptainer_image"
+    ):
+        raise RuntimeError("sandbox_opts.backend=apptainer needs sandbox_opts.apptainer_image")
     # Warm the game library NOW, in the background, so its heavy first import (gym/minigrid
     # over Lustre on a shared HPC node) overlaps agent boot instead of blocking the agent's
     # first make_env into an EnvClient ReadTimeout. Module imports are process-global, so the
@@ -478,9 +485,11 @@ async def run_task(
     in_process = config.agent.name is AgentName.SCRIPTED
 
     previous_port = previous.env_port if previous is not None else None
-    bwrap = resolve(requested_runtime) is SandboxRuntime.BWRAP
+    namespaced = resolve(requested_runtime) in NAMESPACED
     async with (
-        _in_neutral_workdir(workdir, _neutral_workdir_root(config, output_dir) if bwrap else None),
+        _in_neutral_workdir(
+            workdir, _neutral_workdir_root(config, output_dir) if namespaced else None
+        ),
         protocol,
         serve_env(server, task_name, in_process=in_process, port=previous_port) as conn,
     ):
@@ -554,11 +563,7 @@ async def run_task(
 
             mirror: LoopbackMirror | None = None
             env_port = _loopback_port(conn.base_url)
-            if (
-                net_isolation
-                and not in_process
-                and resolve(requested_runtime) is SandboxRuntime.BWRAP
-            ):
+            if net_isolation and not in_process and namespaced:
                 mirror = LoopbackMirror()
 
             eval_ports = [port for port in (env_port,) if port]
@@ -643,8 +648,13 @@ async def run_task(
             # Under bwrap, keep the agent's scratch in the private /tmp tmpfs (out of the workdir,
             # so ``find .`` stays clean and the scratch dir name can't leak the host path), and
             # mount the workdir at a neutral path; on other backends both stay where they are.
+            # Apptainer's /tmp is a small session tmpfs (64 MB by default), so its scratch stays in
+            # the workdir.
             if resolve(requested_runtime) is SandboxRuntime.BWRAP:
                 agent_tmp, agent_workdir = "/tmp", AGENT_WORKDIR
+            elif namespaced:
+                agent_tmp, agent_workdir = os.path.join(AGENT_WORKDIR, "tmp"), AGENT_WORKDIR
+                os.makedirs(os.path.join(workdir, "tmp"), exist_ok=True)
             else:
                 agent_tmp, agent_workdir = os.path.join(workdir, "tmp"), workdir
                 os.makedirs(agent_tmp, exist_ok=True)

@@ -14,6 +14,8 @@ Backends:
   ``none``       no sandbox: used when none is configured or available.
   ``seatbelt``   macOS ``sandbox-exec``: deny paths outside the workdir, allow the workdir.
   ``bwrap``      Linux bubblewrap mount namespace: bind only the allowed paths.
+  ``apptainer``  an Apptainer container binding the same paths, for Linux hosts without user
+                 namespaces (JUPITER); never auto-detected, since it needs an image.
 
 ``wrap_argv`` is pure (``argv -> argv``), so each backend's command is unit-testable
 without running a sandbox; ``seatbelt`` is also exercised end-to-end by the probe on
@@ -57,6 +59,12 @@ class SandboxRuntime(StrEnum):
     NONE = "none"  # no sandbox: when none is configured or available
     SEATBELT = "seatbelt"  # macOS sandbox-exec
     BWRAP = "bwrap"  # Linux bubblewrap (mount namespace)
+    APPTAINER = "apptainer"  # Apptainer/Singularity container (sandbox_opts.apptainer_image)
+
+
+# Backends that build the agent's filesystem from scratch: they can mount the workdir at
+# AGENT_WORKDIR and give it a private network namespace.
+NAMESPACED = frozenset({SandboxRuntime.BWRAP, SandboxRuntime.APPTAINER})
 
 
 # Variables that describe the launch (its command line, the batch job): they can name the task.
@@ -69,6 +77,13 @@ _ESSENTIAL_NAME = re.compile(
     r"^(PATH|HOME|USER|LOGNAME|SHELL|TERM|LANG|TZ|TMPDIR|LD_LIBRARY_PATH)$|^LC_"
 )
 _hidden_words: set[str] = set()
+_apptainer_image: str | None = None
+
+
+def set_apptainer_image(path: str | None) -> None:
+    """The image (a .sif) every ``apptainer`` wrap of this process runs in."""
+    global _apptainer_image
+    _apptainer_image = os.path.abspath(os.path.expanduser(path)) if path else None
 
 
 def hide_from_agents(*words: str | None) -> None:
@@ -268,6 +283,10 @@ def wrap_argv(
         )
     if resolved is SandboxRuntime.BWRAP:
         return _bwrap(argv, workdir, allow_read, deny_egress, deny_read, allow_rw, workdir_alias)
+    if resolved is SandboxRuntime.APPTAINER:
+        return _apptainer(
+            argv, workdir, allow_read, deny_egress, deny_read, allow_rw, workdir_alias
+        )
     return list(argv)
 
 
@@ -506,3 +525,77 @@ def _bwrap(
         cmd += ["--unshare-net"]
     cmd += ["--", *argv]
     return cmd
+
+
+# PATH, HOME and LD_LIBRARY_PATH do not cross into an Apptainer container (it sets its own), so the
+# host side passes them under other names and the container side restores them.
+_CARRIED = ("PATH", "HOME", "LD_LIBRARY_PATH")
+_CARRY_OUT = (
+    "export "
+    + " ".join(f'REGACT_SANDBOX_{name}="${{{name}-}}"' for name in _CARRIED)
+    + '; exec "$@"'
+)
+_CARRY_IN = (
+    "".join(
+        f'if [ -n "$REGACT_SANDBOX_{name}" ]; then export {name}="$REGACT_SANDBOX_{name}"; fi; '
+        for name in _CARRIED
+    )
+    + "unset "
+    + " ".join(f"REGACT_SANDBOX_{name}" for name in _CARRIED)
+    + '; exec "$@"'
+)
+
+
+@functools.lru_cache(maxsize=1)
+def _empty_dir() -> str:
+    """A read-only empty directory, bound over the paths a container must not show."""
+    path = tempfile.mkdtemp(prefix="regact-empty-")
+    os.chmod(path, 0o555)
+    return path
+
+
+def _apptainer(
+    argv: Sequence[str],
+    workdir: str,
+    allow_read: Sequence[str],
+    deny_egress: bool,
+    deny_read: Sequence[str] = (),
+    allow_rw: Sequence[str] = (),
+    workdir_alias: str | None = None,
+) -> Argv:
+    """Linux without user namespaces: bwrap's allowlist, bound into an Apptainer container.
+
+    The image provides the system layer, so no host system directory is bound. ``--contain``
+    leaves ``/tmp`` and the home empty, and ``--no-mount`` drops the site's configured bind paths
+    (the project and scratch filesystems, which hold every other run). Without a network namespace
+    (``deny_egress`` false) the container shares the host's network, loopback included.
+    """
+    if _apptainer_image is None:
+        raise RuntimeError("sandbox_opts.backend=apptainer needs sandbox_opts.apptainer_image")
+    executable = shutil.which("apptainer") or shutil.which("singularity") or "apptainer"
+    wd = os.path.realpath(workdir)
+    inside = workdir_alias or wd
+    binds = [(path, path, "ro") for path in ("/etc/hosts",) if os.path.exists(path)]
+    binds += [(path, path, "ro") for path in _python_prefixes() if os.path.isdir(path)]
+    # Unresolved, as in _bwrap: a PATH entry may be a symlink hop that must exist inside.
+    binds += [
+        (path, path, "ro")
+        for path in (os.path.abspath(os.path.expanduser(p)) for p in allow_read)
+        if os.path.exists(path)
+    ]
+    binds.append((wd, inside, "rw"))
+    binds += [(path, path, "rw") for path in (os.path.realpath(p) for p in allow_rw)]
+    binds += [
+        (_empty_dir(), path, "ro")
+        for path in (os.path.realpath(p) for p in deny_read)
+        if os.path.isdir(path)
+    ]
+    cmd = [executable, "exec", "--contain", "--pid", "--ipc"]
+    cmd += ["--no-mount", "hostfs,bind-paths,cwd"]
+    for source, target, mode in dict.fromkeys(binds):
+        cmd += ["--bind", f"{source}:{target}:{mode}"]
+    cmd += ["--pwd", inside]
+    if deny_egress:
+        cmd += ["--net", "--network", "none"]
+    cmd += [_apptainer_image, "/bin/sh", "-c", _CARRY_IN, "sh", *argv]
+    return ["/bin/sh", "-c", _CARRY_OUT, "sh", *cmd]

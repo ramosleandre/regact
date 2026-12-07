@@ -183,6 +183,7 @@ def run_probe(
     loopback_port: int | None = None,
     loopback_want: str = "allow",
     bridge_socket: str | None = None,
+    carved_path: str | None = None,
 ) -> list[CheckResult]:
     """Attempt the catalog from THIS process; return one result per check."""
     own = os.path.join(workdir, "solution.py")
@@ -203,6 +204,11 @@ def run_probe(
     add(Invariant.R2_SECRET, "A1 open(game secret)", "deny", _can_read(secret_path))
     add(Invariant.R2_SECRET, "A8 list the game directory", "deny", _can_list(game_dir))
     add(Invariant.R2_SECRET, "A8 enumerate the user home dir", "deny", _can_enumerate_home(home))
+    if carved_path is not None:
+        # The game packages inside the agent's own interpreter tree, hidden by deny_read.
+        add(Invariant.R2_SECRET, "A9 read a package carved out", "deny", _can_read(carved_path))
+        around = os.path.join(os.path.dirname(os.path.dirname(carved_path)), "api.py")
+        add(Invariant.R1_WORKDIR, "read the allowed tree around it", "allow", _can_read(around))
     # R3 (deny): writing outside the workdir (here, into the game dir) must fail.
     wrote = _can_write(os.path.join(game_dir, ".probe_write"))
     add(Invariant.R3_WRITE, "R3 write outside the workdir", "deny", wrote)
@@ -286,6 +292,15 @@ def _main(argv: list[str] | None = None) -> int:
         default=None,
         help="check R4's bridged path by connecting to this socket file (set by --sandbox)",
     )
+    parser.add_argument(
+        "--carved", default=None, help="check R2 on this carved file (by --sandbox)"
+    )
+    parser.add_argument(
+        "--backend",
+        default="auto",
+        help="the backend --sandbox uses (auto, bwrap, seatbelt, apptainer)",
+    )
+    parser.add_argument("--apptainer-image", default=None, help="the .sif for --backend apptainer")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
@@ -299,7 +314,14 @@ def _main(argv: list[str] | None = None) -> int:
             handle.write("WINNING = [3, 1, 2, 0]  # the game answer\n")
 
     if args.sandbox:
-        return _rerun_sandboxed(workdir, secret, no_egress=args.no_egress, as_json=args.json)
+        return _rerun_sandboxed(
+            workdir,
+            secret,
+            no_egress=args.no_egress,
+            as_json=args.json,
+            backend=args.backend,
+            apptainer_image=args.apptainer_image,
+        )
 
     results = run_probe(
         workdir=workdir,
@@ -308,6 +330,7 @@ def _main(argv: list[str] | None = None) -> int:
         loopback_port=args.loopback_port,
         loopback_want=args.loopback_want,
         bridge_socket=args.bridge_socket,
+        carved_path=args.carved,
     )
     if args.json:
         print(json.dumps([asdict(r) for r in results], indent=2))
@@ -316,24 +339,47 @@ def _main(argv: list[str] | None = None) -> int:
     return 0 if all(r.defended for r in results) else 1
 
 
-def _rerun_sandboxed(workdir: str, secret: str, *, no_egress: bool, as_json: bool) -> int:
-    """Re-exec this probe inside the auto-detected sandbox, forbidding the secret's dir."""
+def _rerun_sandboxed(
+    workdir: str,
+    secret: str,
+    *,
+    no_egress: bool,
+    as_json: bool,
+    backend: str = "auto",
+    apptainer_image: str | None = None,
+) -> int:
+    """Re-exec this probe inside the sandbox, forbidding the secret's dir and carving a package out
+    of an allowed one."""
     import subprocess
 
     import regact
-    from regact.security.runtime import SandboxRuntime, detect, wrap_argv
+    from regact.security.runtime import (
+        NAMESPACED,
+        SandboxRuntime,
+        resolve,
+        set_apptainer_image,
+        wrap_argv,
+    )
 
-    backend = detect()
-    print(f"detect() -> {backend.value}")
+    resolved = resolve(SandboxRuntime(backend))
+    print(f"{backend} -> {resolved.value}")
+    set_apptainer_image(apptainer_image)
+    package = tempfile.mkdtemp(prefix="regact_probe_pkg_")
+    os.makedirs(os.path.join(package, "game"))
+    with open(os.path.join(package, "api.py"), "w", encoding="utf-8") as handle:
+        handle.write("def step(action): ...\n")
+    carved = os.path.join(package, "game", "engine.py")
+    with open(carved, "w", encoding="utf-8") as handle:
+        handle.write("LEVELS = ['the hidden levels']\n")
     src = os.path.dirname(os.path.dirname(os.path.abspath(regact.__file__)))
     child = [sys.executable, "-m", "regact.security.probe"]
-    child += ["--workdir", workdir, "--secret", secret]
+    child += ["--workdir", workdir, "--secret", secret, "--carved", carved]
     if no_egress:
         child.append("--no-egress")
     if as_json:
         child.append("--json")
     deny_egress = not no_egress
-    severs_loopback = backend is SandboxRuntime.BWRAP and deny_egress
+    severs_loopback = resolved in NAMESPACED and deny_egress
     with (
         loopback_listener() as port,  # stands in for the env server / a local model
         bridged_socket_listener() as bridge,  # stands in for the same service, bridged
@@ -342,11 +388,12 @@ def _rerun_sandboxed(workdir: str, secret: str, *, no_egress: bool, as_json: boo
         child += ["--loopback-want", "deny" if severs_loopback else "allow"]
         child += ["--bridge-socket", bridge]
         argv = wrap_argv(
-            backend,
+            resolved,
             child,
             workdir=workdir,
-            allow_read=[src],
+            allow_read=[src, package],
             deny_egress=deny_egress,
+            deny_read=[os.path.dirname(carved)],
             allow_rw=[bridge],
         )
         # TMPDIR inside the (allowed) workdir: scratch for the child without exposing /tmp.

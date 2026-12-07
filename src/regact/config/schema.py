@@ -175,7 +175,7 @@ class RunConfig:
     extend: bool = False
     limits: LimitsConfig = field(default_factory=LimitsConfig)
     sandbox: bool = False  # confine agent+eval subprocesses, deny egress; fail if no backend
-    sandbox_opts: dict[str, Any] = field(default_factory=dict)  # expert: backend=seatbelt|bwrap
+    sandbox_opts: dict[str, Any] = field(default_factory=dict)  # expert: backend=seatbelt|bwrap|apptainer
     experiment_name: str | None = None
     output_root: str = "experiments"
     # Free-form launch record, copied verbatim into config.json: how the LAUNCHER invoked this run

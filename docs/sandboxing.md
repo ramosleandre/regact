@@ -32,14 +32,15 @@ than proceed unconfined. Resolution lives in
 | Platform | Backend | Mechanism |
 |---|---|---|
 | Linux (local, Adastra, Jean Zay) | **bwrap** | bubblewrap mount namespace: bind only the allowlist |
+| Linux without user namespaces (JUPITER) | **apptainer** | an Apptainer container binding the same allowlist; chosen explicitly |
 | macOS | **seatbelt** | `sandbox-exec`: deny-by-default profile, allow the workdir |
 | Kaggle | **none** | intrinsic — the answer is absent and the kernel has no internet |
 
 This table describes the agent sandbox. Vanilla/CWM additionally require an available OS sandbox for submitted-code workers; they do not support an unconfined worker fallback, including when `sandbox=false` is used for the coding agent. The legacy Kaggle integration is not a validated managed-protocol deployment.
 
-There is no container/SIF backend: bwrap + user namespaces are available on both HPC
-clusters we target, so nothing needs building. Force a specific backend with
-`+sandbox_opts.backend=<seatbelt|bwrap>` if auto-detection is wrong.
+Force a specific backend with `+sandbox_opts.backend=<seatbelt|bwrap|apptainer>` if auto-detection is wrong.
+
+**Apptainer** is for Linux hosts without user namespaces, where bwrap cannot start (JUPITER). It is never auto-detected: set `+sandbox_opts.backend=apptainer +sandbox_opts.apptainer_image=<path to a .sif>`. The image supplies the system layer (`/usr`, `/bin`, `/etc`: the shell and the tools the agent runs), so it must match the host's architecture, and the interpreter running regact must live outside `/usr` (a venv on a uv-managed Python), since its tree is bound over the image. Everything else is bwrap's allowlist: the workdir at `/workspace`, the interpreter, `allow_read` read-only, `deny_read` hidden under an empty directory. `--no-mount` drops the site's configured bind paths (the project and scratch filesystems, which hold every other run). Apptainer's `/tmp` is a small session tmpfs, so the agent's scratch is `/workspace/tmp`. With network isolation on, the container gets `--network none` plus the loopback netbridge; with `sandbox_opts.network_isolation=false` it shares the host network. Check a host with `python -m regact.security.probe --sandbox --backend apptainer --apptainer-image <sif>` (add `--no-egress` for a run without network isolation).
 
 ## How egress is blocked without breaking loopback (R4 vs R5)
 
@@ -68,7 +69,7 @@ ambient data.
 
 On Linux the agent's whole process tree runs on at most `sandbox_opts.max_cpus` cores (default 16; `null` = no cap), through CPU affinity (`taskset`). The cap is taken within the cores the process may already use, so under Slurm it never exceeds the job's allocation. It keeps a run's compute comparable between the laptop and a cluster node: one agent once ran about 40 parallel searches on 28 cores.
 
-Under bwrap the agent sees its workdir at `/workspace` (`AGENT_WORKDIR`), not at its host path, which names the experiment, the model and the task. Its `/tmp` is a private tmpfs. Seatbelt cannot move a path, so on macOS (and without a sandbox) the agent sees the host path.
+Under bwrap and Apptainer the agent sees its workdir at `/workspace` (`AGENT_WORKDIR`), not at its host path, which names the experiment, the model and the task. Under bwrap its `/tmp` is a private tmpfs. Seatbelt cannot move a path, so on macOS (and without a sandbox) the agent sees the host path.
 
 ### HPC interpreter resolution
 
