@@ -500,8 +500,7 @@ async def test_a_finished_task_is_extended_only_on_request_and_only_upwards(
     assert reason == "toy_complete"
     assert second.resumed_with == {"session_id": "conversation-1"}
     assert second.sent[0].startswith(
-        "The task goes on: the game no longer stops after level 2 but continues to its last "
-        "level, and the budget is 10 tool calls in total."
+        "The task goes on: the game no longer stops after level 2 but continues to its last level."
     )
     state = json.loads((tmp_path / "logs/experiment_state.json").read_text())
     (extension,) = state["extensions"]
@@ -516,6 +515,40 @@ async def test_a_finished_task_is_extended_only_on_request_and_only_upwards(
         "toy_complete"
     )
     assert again.sent == []
+
+
+async def test_a_task_without_a_level_cap_is_extended_by_its_budget_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(registry, "_REGISTRY", {})
+    monkeypatch.setattr(_ToyProtocol, "resumable", True)
+    register_protocol("toy", _ToyProtocol)
+
+    class Resumable(ScriptedAgent):
+        def resume_token(self) -> dict[str, Any] | None:
+            return {"session_id": "conversation-1"}
+
+        def resume_from(self, token: dict[str, Any]) -> None:
+            pass
+
+    capped = _config(protocol=ProtocolConfig(name="toy"), limits=LimitsConfig(max_tool_calls=1))
+    out = str(tmp_path)
+    first = Resumable([[ToolCall("1", "Advance", {})]])
+    assert await run_task(capped, _Problem(), "corridor", output_dir=out, agent=first) == (
+        "tool_call_limit"
+    )
+    raised = dataclasses.replace(
+        capped, resume=out, extend=True, limits=LimitsConfig(max_tool_calls=10)
+    )
+    second = Resumable([[ToolCall("2", "Advance", {})], [ToolCall("3", "Advance", {})]])
+    assert await run_task(raised, _Problem(), "corridor", output_dir=out, agent=second) == (
+        "toy_complete"
+    )
+    assert second.sent[0].startswith("The task goes on: its limits are raised.")
+    assert "10" not in second.sent[0].split("\n")[0]
+    state = json.loads((tmp_path / "logs/experiment_state.json").read_text())
+    (extension,) = state["extensions"]
+    assert extension["max_levels"] == [None, None] and extension["max_tool_calls"] == 10
 
 
 async def test_resume_fresh_agent_always_replaces_a_kept_conversation(

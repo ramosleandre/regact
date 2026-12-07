@@ -142,6 +142,22 @@ def test_a_task_resumes_where_its_store_ends(hidden_rig, lifecycle):
         r.close("test_finished")
 
 
+@pytest.mark.parametrize("lifecycle", list(Lifecycle))
+def test_a_task_closed_at_its_tool_call_limit_is_extended_in_place(hidden_rig, lifecycle):
+    c = played(hidden_rig, lifecycle)
+    position, episodes = c.current_id, c.store.episodes()
+    c.close("tool_call_limit")
+
+    r = reopened(c, lifecycle, extend=True)
+    try:
+        assert r.current_id == position and r.store.episodes() == episodes
+        exploration(r, (1,))
+        result = r.tool("RunController", {})
+        assert result["real_actions"] == 1 and "error" not in result, result
+    finally:
+        r.close("test_finished")
+
+
 def test_a_stale_status_file_does_not_lose_the_position_or_the_accepted_cwm(hidden_rig):
     c = hidden_rig(lifecycle=Lifecycle.SINGLE_INSTANCE, target=3)
     stale = c.root / "status.json"

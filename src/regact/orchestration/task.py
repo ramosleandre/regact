@@ -283,15 +283,13 @@ _RESUME_MAY_CHANGE_AGENT = ("base_url", "api_key")
 
 
 def _extension_change(before: int | None, config: RunConfig) -> str:
-    """What an extension changed, for the agent: the level cap and the tool-call budget."""
+    """What an extension changed, for the agent: the level cap, never the budget (a plain run is
+    not told its budget either)."""
     cap = config.problem.kwargs.get("max_levels")
-    parts = []
-    if cap != before:
-        until = "its last level" if cap is None else f"level {cap}"
-        parts.append(f"the game no longer stops after level {before} but continues to {until}")
-    if config.limits.max_tool_calls is not None:
-        parts.append(f"the budget is {config.limits.max_tool_calls} tool calls in total")
-    return ", and ".join(parts) or "its limits are raised"
+    if cap == before:
+        return "its limits are raised"
+    until = "its last level" if cap is None else f"level {cap}"
+    return f"the game no longer stops after level {before} but continues to {until}"
 
 
 def _latest_launch_config(output_dir: str, resumes: int) -> dict[str, Any] | None:
