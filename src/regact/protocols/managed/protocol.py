@@ -19,6 +19,7 @@ class ManagedProtocol(ExperimentProtocol):
     exposes_environment = False
     problem_helpers = False  # the prompt's action format line replaces them
     resumable = True
+    extendable = True
     command_script = "framework/commands.py"
     coordinator_type = ManagedCoordinator
 

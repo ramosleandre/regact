@@ -170,6 +170,9 @@ class RunConfig:
     # "always" does so even when the conversation was kept (one that broke, e.g. on a truncated
     # tool call, would fail again).
     resume_fresh_agent: bool | Literal["always"] = False
+    # With resume: also continue tasks that ended solved or at their tool-call limit, under raised
+    # limits and problem.kwargs.max_levels (null: to the game's end). See docs/experiments.md.
+    extend: bool = False
     limits: LimitsConfig = field(default_factory=LimitsConfig)
     sandbox: bool = False  # confine agent+eval subprocesses, deny egress; fail if no backend
     sandbox_opts: dict[str, Any] = field(default_factory=dict)  # expert: backend=seatbelt|bwrap
