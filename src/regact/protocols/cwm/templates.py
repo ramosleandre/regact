@@ -59,9 +59,12 @@ def templates(
     options = options or CwmConfig()
     commands = commands or enabled_commands(options)
     yield from common_templates(ctx, options, commands, vision=vision)
+    from regact.protocols.cwm.prompting import act_helpers, workspace_docs
+
     if options.workspace_helpers_enabled and not options.stochastic:
-        yield TemplateFile("framework/cwm_env.py", CWM_ENV)
-    from regact.protocols.cwm.prompting import workspace_docs
+        yield TemplateFile(
+            "framework/cwm_env.py", CWM_ENV if options.policy_programs else act_helpers(CWM_ENV)
+        )
 
     yield from workspace_docs(options, vision=vision)
     yield from model_stubs(options)
@@ -82,6 +85,8 @@ def achieved(state):
 # Without it, the planner uses float(achieved(state)). Do not mutate state.
 ''',
         )
+    if not options.policy_programs:
+        return
     yield TemplateFile(
         "controller.py",
         '''"""Replace this docstring with the experimental goal (used for logging)."""

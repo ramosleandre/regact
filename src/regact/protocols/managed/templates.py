@@ -317,6 +317,36 @@ _DIAGNOSTIC_ONLY = (
 )
 
 
+# Act is the one command with an argument (its actions, as JSON).
+_ACT_CLI = (
+    (
+        '"""Run a framework command with its fixed workspace files; no positional arguments.',
+        '"""Run a framework command. Act takes one argument, a JSON list of actions; the others none.',
+    ),
+    ("import sys\n", "import json\nimport sys\n"),
+    (
+        """    if len(sys.argv) != 2 or sys.argv[1] not in names:
+        raise SystemExit("usage: python framework/commands.py " + "|".join(names) + " (no arguments)")
+""",
+        """    command, *arguments = sys.argv[1:]
+    if command not in names or len(arguments) != (command == "Act"):
+        others = "|".join(n for n in names if n != "Act")
+        raise SystemExit("usage: python framework/commands.py Act '<JSON list of actions>' | "
+                         + others + " (no arguments)")
+    payload = {}
+    if command == "Act":
+        try:
+            payload = {"actions": json.loads(arguments[0])}
+        except ValueError as exc:
+            raise SystemExit(
+                f"Act: the actions are not valid JSON ({exc}). No action was played."
+            )
+""",
+    ),
+    ('json={"name": sys.argv[1], "input": {}},', 'json={"name": command, "input": payload},'),
+)
+
+
 def templates(ctx, options, commands, *, vision, gated=None):
     """``gated``: the controller reads the CWM's State and the task has phases (the default with
     a CWM); false when a CWM is checked but controllers still receive observations."""
@@ -327,7 +357,16 @@ def templates(ctx, options, commands, *, vision, gated=None):
     if "UpdateCodeWorldModel" not in commands:
         for old, new in _DIAGNOSTIC_ONLY:
             data = data.replace(old, new)
-    files = [("framework/commands.py", CONTROL)]
+    if "Act" in commands:
+        data = data.replace("(controller.py and what", "(your CWM and what").replace(
+            "where the next RunController starts", "where the next Act call starts"
+        )
+    control = CONTROL
+    if "Act" in commands:
+        for old, new in _ACT_CLI:
+            assert old in control, old
+            control = control.replace(old, new)
+    files = [("framework/commands.py", control)]
     if options.exp_buffer:
         files.append(("framework/data_api.py", data))
     for filename, body in files:
@@ -347,4 +386,5 @@ def templates(ctx, options, commands, *, vision, gated=None):
         helper = re.sub(r"\bstate\b", "obs", helper).replace(
             "simulation and reality each use a fresh instance", "each call uses a fresh instance"
         )
-    yield TemplateFile("framework/action_list_controller.py", helper)
+    if "Act" not in commands:
+        yield TemplateFile("framework/action_list_controller.py", helper)

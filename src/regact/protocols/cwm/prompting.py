@@ -11,7 +11,7 @@ from regact.protocols.cwm.commands import enabled_commands
 from regact.protocols.cwm.config import CwmConfig
 from regact.protocols.cwm.limits import describe
 from regact.protocols.cwm.unknown import UNKNOWN, UNKNOWN_FRAMES
-from regact.protocols.managed.prompting import action_cap_sentence, reset_commands
+from regact.protocols.managed.prompting import act_wording, action_cap_sentence, reset_commands
 from regact.protocols.managed.prompting import build_prompt as build_managed_prompt
 from regact.workspace.templates import TemplateFile
 
@@ -87,6 +87,63 @@ _DIAGNOSTIC_IMAGES = """ `save_image(diagnostic_id=..., which="observed", path=.
 
 
 _DIAGNOSTIC_IMAGE = """\n- `image`: a picture of the mismatch with four panels: Previous (the observation the step started from), Predicted, Observed, and Differences (the observed picture, dimmed where it matches the prediction and outlined in red where it does not). Open it with your image-reading tool. `save_image(path, diagnostic_id=..., which="comparison")` saves the same picture for any diagnostic."""
+
+
+# Without policy programs (the Act command), per rendered document; see act_wording.
+_ACT_WORDING = {
+    "workflow.md": (
+        (
+            "it describes how to write and run controllers with an accepted CWM. Write a "
+            "controller and run it with `RunController` (below).",
+            "it describes how to act with an accepted CWM. Play actions with `Act` (below).",
+        ),
+    ),
+    "acting_phase.md": (
+        ("encountered in this controller call", "encountered in this call"),
+        (
+            "- `goal_achieved`: your controller's optional goal check, not necessarily game "
+            "completion. Finishing an action list also does not imply its goal was achieved.\n",
+            "",
+        ),
+        ("## 3. Read the call's feedback", "## 2. Read the call's feedback"),
+        ("## 4. Follow the next phase", "## 3. Follow the next phase"),
+        ("stops the controller call and returns you", "stops the call and returns you"),
+        (
+            "A controller error keeps the actions already played and their recorded experience.",
+            "An invalid action keeps the actions already played and their recorded experience; "
+            "the rest of the list is not played.",
+        ),
+    ),
+    "modeling_phase.md": (
+        (
+            "Your controller receives the State carried this way. A hidden field that is wrong "
+            "but has not yet shown up on screen misleads the controller until a contradiction "
+            "reveals it.",
+            "Every Act call carries the State this way. A hidden field that is wrong but has not "
+            "yet shown up on screen goes unnoticed until a contradiction reveals it.",
+        ),
+        ("Controllers run only in the Acting Phase.", "Act runs only in the Acting Phase."),
+        ("otherwise RunController is refused", "otherwise Act is refused"),
+        ("a contradiction during a controller call", "a contradiction during an Act call"),
+        ("Submitted CWM and controller callbacks", "Submitted CWM callbacks"),
+        (" (including the provided action helpers)", ""),
+        (", controller creation and `act`/`is_done`", ""),
+    ),
+}
+_ACT_LOCAL_HELPERS = (
+    ("starts where the next controller starts", "starts where the next Act call starts"),
+    ("before running a controller", "before using Act"),
+)
+_ACT_HELPERS = (
+    ("starts where the next controller starts", "starts where the next Act call starts"),
+    ("before using RunController", "before using Act"),
+    ("where the next RunController will start", "where the next Act call will start"),
+)
+
+
+def act_helpers(source: str) -> str:
+    """framework/cwm_env.py for a run without policy programs."""
+    return act_wording(source, _ACT_HELPERS)
 
 
 def fill(text: str, options: CwmConfig, *, vision: bool = False, **extra: str) -> str:
@@ -171,6 +228,9 @@ def fill(text: str, options: CwmConfig, *, vision: bool = False, **extra: str) -
 
 def _render(name: str, options: CwmConfig, *, vision: bool = False, **extra: str) -> str:
     text = (_PROMPTS / name).read_text(encoding="utf-8")
+    if not options.policy_programs and name == "acting_phase.md":
+        start, end = text.index("## 1. Write"), text.index("## 3. Read")
+        text = text[:start] + (_PROMPTS / "acting_act.md").read_text(encoding="utf-8") + text[end:]
     if options.stochastic and name == "modeling_phase.md":
         text += (_PROMPTS / "modeling_phase_stochastic.md").read_text(encoding="utf-8")
     if options.stochastic and name == "acting_phase.md":
@@ -180,6 +240,9 @@ def _render(name: str, options: CwmConfig, *, vision: bool = False, **extra: str
         text = text.rstrip() + _STOCHASTIC_INTRO
     if options.allow_unknown_cells and name == "workflow.md":
         text = text.rstrip() + _UNKNOWN_CELLS_INTRO.replace("__UNKNOWN__", UNKNOWN)
+    if not options.policy_programs and name in _ACT_WORDING:
+        helpers = name == "modeling_phase.md" and options.workspace_helpers_enabled
+        text = act_wording(text, [*_ACT_WORDING[name], *(_ACT_LOCAL_HELPERS if helpers else ())])
     return text
 
 

@@ -28,8 +28,12 @@ class ManagedProtocol(ExperimentProtocol):
         self.coordinator = None
 
     def validate(self) -> None:
-        if not self.options.policy_programs:
-            raise ValueError("protocol.policy_programs=false (the Act command) is not implemented")
+        if not self.options.policy_programs and (
+            self.name not in ("vanilla", "cwm") or getattr(self.options, "stochastic", False)
+        ):
+            raise ValueError(
+                "protocol.policy_programs=false (the Act command) exists for vanilla and cwm only"
+            )
         if self.options.n_tmp_images_saved_per_exploration and not self.options.exp_buffer:
             raise ValueError(
                 "protocol.n_tmp_images_saved_per_exploration selects previews from the experience "

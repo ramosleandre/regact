@@ -82,12 +82,6 @@ def test_cwm_needs_the_experience_buffer():
         build_protocol(_config("cwm", exp_buffer=False))
 
 
-@pytest.mark.parametrize("protocol", ["vanilla", "cwm"])
-def test_acting_without_programs_is_not_available_yet(protocol):
-    with pytest.raises(ValueError, match="policy_programs"):
-        build_protocol(_config(protocol, policy_programs=False)).validate()
-
-
 def test_buffer_previews_need_the_buffer():
     config = _config("vanilla", exp_buffer=False, n_tmp_images_saved_per_exploration=2)
     config.agent.vision = True

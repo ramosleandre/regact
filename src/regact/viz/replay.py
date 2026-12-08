@@ -19,7 +19,7 @@ from regact.problems.base import BaseProblem
 from regact.protocols.cwm import viewer as cwm_viewer
 from regact.viz.reader import GameView, ToolCallView
 
-_RUN_EVENTS = ("RunController", "SubmitExplorationController")
+_RUN_EVENTS = ("RunController", "SubmitExplorationController", "Act")
 _RESET_EVENTS = ("ResetLevel", "ResetEnvironment")
 _MODEL_EVENT = "UpdateCodeWorldModel"
 
@@ -126,11 +126,13 @@ def _read_store(
         JOIN actions a ON a.id=t.action_id JOIN observations o ON o.id=t.after_id
         ORDER BY s.id"""
     ).fetchall()
+    kinds = (*_RUN_EVENTS, *_RESET_EVENTS, _MODEL_EVENT, "dataset_prepared")
+    marks = ",".join("?" * len(kinds))
     events = [
         (float(at), kind, json.loads(payload))
         for at, kind, payload in db.execute(
-            "SELECT timestamp, kind, payload FROM events WHERE kind IN (?,?,?,?,?,?) ORDER BY id",
-            (*_RUN_EVENTS, *_RESET_EVENTS, _MODEL_EVENT, "dataset_prepared"),
+            f"SELECT timestamp, kind, payload FROM events WHERE kind IN ({marks}) ORDER BY id",
+            kinds,
         )
     ]
     times, mismatch_at = _step_times(events, len(steps), calls)
