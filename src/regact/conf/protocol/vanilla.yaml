@@ -1,7 +1,7 @@
 # Observation-driven managed-controller baseline. All max_* accept null.
 name: vanilla
 exp_buffer: true  # false: no data_api; each command prints the current observation
-policy_programs: true  # false (the Act command) is not implemented yet
+policy_programs: true  # false: no controller, the agent plays actions with the Act command
 n_unique_observations_in_initial_collection: 1  # 1 = start from the first observation, no random actions
 max_actions_per_initial_collection: 1000
 max_seconds_per_initial_collection: 30

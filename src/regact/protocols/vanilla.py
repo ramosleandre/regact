@@ -8,6 +8,7 @@ from regact.features.base import FeatureContext
 from regact.protocols.cwm.config import DataApiConfig, FeedbackConfig
 from regact.protocols.managed.prompting import build_prompt, reset_commands
 from regact.protocols.managed.protocol import ManagedProtocol
+from regact.protocols.managed.session import acting_commands
 from regact.protocols.managed.templates import templates as common_templates
 from regact.workspace.templates import TemplateFile
 
@@ -93,7 +94,7 @@ class VanillaProtocol(ManagedProtocol):
         if self.coordinator is not None:
             return self.coordinator.commands
         return {
-            "RunController": "Run a fresh controller from controller.py.",
+            **acting_commands(self.options),
             **(reset_commands(self.config, problem) if problem else {}),
         }
 
@@ -101,7 +102,8 @@ class VanillaProtocol(ManagedProtocol):
         yield from common_templates(
             ctx, self.options, self.commands(), vision=self.config.agent.vision
         )
-        yield TemplateFile("controller.py", CONTROLLER)
+        if self.options.policy_programs:
+            yield TemplateFile("controller.py", CONTROLLER)
 
     def build_system_prompt(
         self, problem, task_name, *, tool_protocol, tool_names, verbalize_variant
@@ -118,7 +120,11 @@ class VanillaProtocol(ManagedProtocol):
                 *common_templates(
                     ctx, self.options, self.commands(problem), vision=self.config.agent.vision
                 ),
-                TemplateFile("controller.py", CONTROLLER),
+                *(
+                    [TemplateFile("controller.py", CONTROLLER)]
+                    if self.options.policy_programs
+                    else []
+                ),
             ],
             tool_protocol=tool_protocol,
             tool_names=tool_names,

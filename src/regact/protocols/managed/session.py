@@ -67,6 +67,34 @@ def _short(commit: str) -> str:
     return commit[:14] + ("+dirty" if commit.endswith("+dirty") else "")
 
 
+# A call stopped by the agent's own code or action: scored as a failure, like before Act existed.
+AGENT_ERRORS = ("controller_error", "invalid_action")
+
+
+class _ActionList:
+    """The controller of an Act call: the agent's own actions, played in order."""
+
+    def __init__(self, actions: list[Any]) -> None:
+        self.actions, self.played = actions, 0
+
+    def call(self, op: str, state: Any = None) -> Any:
+        if op == "is_done":
+            return self.played >= len(self.actions)
+        if op == "completion_reason":
+            return "actions_played"
+        if op == "act":
+            self.played += 1
+            return self.actions[self.played - 1]
+        return None  # controller_init, objective
+
+
+def acting_commands(options: Any) -> dict[str, str]:
+    """RunController, or Act without policy programs."""
+    if options.policy_programs:
+        return {"RunController": "Run a fresh controller from controller.py."}
+    return {"Act": "Play a JSON list of actions in order."}
+
+
 class TaskStopped(Exception):
     """A known task limit reached before an environment action; history stays complete."""
 
@@ -757,10 +785,7 @@ class ManagedCoordinator:
 
     @property
     def commands(self):
-        return {
-            "RunController": "Run a fresh controller from controller.py.",
-            **reset_commands(self.config, self.problem),
-        }
+        return {**acting_commands(self.options), **reset_commands(self.config, self.problem)}
 
     def reset_environment(self, kind):
         if self._limit():
@@ -813,18 +838,22 @@ class ManagedCoordinator:
     def after_valid_run(self):
         pass
 
-    def explore(self) -> dict[str, Any]:
+    def explore(self, actions: list[Any] | None = None) -> dict[str, Any]:
+        """Run controller.py, or play ``actions`` (the Act command) through the same loop."""
         model = self.exploration_model()
-        bundle, manifest = snapshot(
-            self.workdir, self.root / "bundles", ["controller.py"], model=model
-        )
-        goal = description(bundle / "controller.py")
+        entries = ["controller.py"] if actions is None else []
+        bundle, manifest = snapshot(self.workdir, self.root / "bundles", entries, model=model)
+        goal = description(bundle / "controller.py") if actions is None else None
         known = self.store.observation_hashes()
-        rid = self.store.record("exploration", "running", {"goal": goal, "bundle": bundle.name})
+        played = {} if actions is None else {"actions": actions}
+        rid = self.store.record(
+            "exploration", "running", {"goal": goal, "bundle": bundle.name, **played}
+        )
         self.active_request = rid
         result: dict[str, Any] = {
             "exploration_id": rid,
             "goal": goal,
+            **played,
             "bundle": bundle.name,
             "manifest": manifest,
             "model_bundle": model.name if model else None,
@@ -885,12 +914,16 @@ class ManagedCoordinator:
             try:
                 with ExitStack() as stack:
                     worker = self.open_model(stack, model, clock)
-                    controller = stack.enter_context(
-                        self.worker(
-                            bundle,
-                            self.options.execution.max_seconds_per_RunController,
-                            clock=clock,
+                    controller = (
+                        stack.enter_context(
+                            self.worker(
+                                bundle,
+                                self.options.execution.max_seconds_per_RunController,
+                                clock=clock,
+                            )
                         )
+                        if actions is None
+                        else _ActionList(actions)
                     )
                     role = "controller"
                     controller.call("controller_init")
@@ -989,13 +1022,17 @@ class ManagedCoordinator:
                     if role == "controller" or isinstance(exc, InvalidActionError)
                     else "model_error"
                 )
+                if actions is not None and reason == "controller_error":
+                    reason = "invalid_action"
                 if getattr(exc, "kind", None) == "operation_timeout":
                     reason = self._limit() or "controller_call_time_limit"
                 # Controller text leaves the sandbox only through these two fields.
                 cap = self.options.feedback.max_controller_error_chars
                 result["error"] = budgets.truncate_error(
                     str(exc),
-                    cap if reason == "controller_error" else self.options.feedback.max_error_chars,
+                    cap
+                    if reason in AGENT_ERRORS
+                    else self.options.feedback.max_error_chars,
                 )
                 result["error_type"] = getattr(exc, "kind", type(exc).__name__)
                 result["error_context"] = dict(getattr(exc, "context", {}))
@@ -1041,7 +1078,7 @@ class ManagedCoordinator:
         # A single-instance episode spans several calls; its metrics count all of them.
         steps = self.env.live.episode_action_count
         metrics = self.problem.compute_episode_metrics(Obs.from_json(obs), steps=steps)
-        if result["stop_reason"] == "controller_error":
+        if result["stop_reason"] in AGENT_ERRORS:
             result["observed_metrics_before_error"] = metrics
             metrics = self.problem.failure_metrics(steps=steps)
         result["metrics"] = metrics
@@ -1126,11 +1163,13 @@ class ManagedCoordinator:
             preview_error = None
             self.phase_changes = []
             try:
-                if set(args) - {"request_id"}:
+                if set(args) - {"request_id", *(["actions"] if name == "Act" else [])}:
                     raise ValueError(
                         "these tools use fixed workspace files; only request_id is accepted"
                     )
-                if name == "RunController":
+                if name == "Act":
+                    self._check_actions(args.get("actions"))
+                if name in ("RunController", "Act"):
                     try:
                         clear_images(self.workdir)
                         previews = True
@@ -1152,6 +1191,8 @@ class ManagedCoordinator:
                     response = self.plan()
                 elif name == "RunController" and self.phase == EXPLORATION:
                     response = self.explore()
+                elif name == "Act" and self.phase == EXPLORATION:
+                    response = self.explore(list(args["actions"]))
                 else:
                     raise ValueError(
                         f"{name} is unavailable in the {self.phase}: the CWM in world_model/ "
@@ -1188,7 +1229,7 @@ class ManagedCoordinator:
             if self.active_request is not None:
                 self.store.update_record(self.active_request, "failed", response)
                 self.active_request = None
-            if name == "RunController":
+            if name in ("RunController", "Act"):
                 self.exploration_evidence(response, previews=previews)
                 if preview_error:
                     response["image_preview_error"] = preview_error
@@ -1216,6 +1257,16 @@ class ManagedCoordinator:
                 self.store.remember_request(str(rid), request, response)
             self.persist()
             return self._with_observation(response)
+
+    def _check_actions(self, actions: Any) -> None:
+        if not isinstance(actions, list) or not actions:
+            raise ValueError("Act takes a non-empty JSON list of actions")
+        cap = self.options.max_actions_per_RunController
+        if cap is not None and len(actions) > cap:
+            raise ValueError(
+                f"Act plays at most {cap} actions per call; this list has {len(actions)}. "
+                "No action was played."
+            )
 
     def _with_observation(self, response: dict[str, Any]) -> dict[str, Any]:
         """Without the experience buffer, a result shows the current observation (and, with
@@ -1331,6 +1382,13 @@ class ManagedTool(Tool):
 
     @property
     def input_schema(self) -> dict[str, Any]:
+        if self.name == "Act":
+            return {
+                "type": "object",
+                "properties": {"actions": {"type": "array", "items": {}, "minItems": 1}},
+                "required": ["actions"],
+                "additionalProperties": False,
+            }
         return {
             "type": "object",
             "properties": {},
@@ -1340,7 +1398,7 @@ class ManagedTool(Tool):
     async def call(self, args: dict[str, Any], context: ToolContext) -> ToolOutput:
         from regact.protocols.cwm.feedback import format_feedback, render_feedback, summary_line
 
-        if args:
+        if args and (self.name != "Act" or set(args) != {"actions"}):
             return ToolOutput(
                 data=format_feedback(
                     {
@@ -1348,13 +1406,15 @@ class ManagedTool(Tool):
                         "message": (
                             "PlanInCWM takes no arguments; it reads goal.py and the accepted CWM from world_model/*."
                             if self.name == "PlanInCWM"
+                            else "Act takes one argument: actions, a JSON list of actions."
+                            if self.name == "Act"
                             else f"{self.name} takes no arguments."
                         ),
                     }
                 ),
                 is_error=True,
             )
-        internal_args: dict[str, Any] = {}
+        internal_args: dict[str, Any] = dict(args)
         if context.detail.get("request_id"):
             internal_args["request_id"] = context.detail["request_id"]
         # Only shell-issued commands can be multiplied inside one tool call.

@@ -1,0 +1,1 @@
+- **Act.** Play actions with __ACT__, giving a JSON list of actions in the format above: they are played in order in the environment.__ACTION_CAP__ The call stops early when the game ends or an action is invalid.

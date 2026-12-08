@@ -34,6 +34,7 @@ ENDINGS = {
 }
 REASONS = {
     "plan_exhausted": "The action list finished.",
+    "actions_played": "All the actions were played.",
     "controller_done": "The controller requested the end of this call.",
     "goal_achieved": "The controller's goal predicate is true in the real environment.",
     "controller_call_time_limit": "This controller call used up its submitted-code time limit.",
@@ -55,6 +56,9 @@ REASONS = {
     ),
     "model_error": (
         "The CWM failed while processing real experience. Inspect the error and validate a repair."
+    ),
+    "invalid_action": (
+        "The environment rejected an action. The actions before it were played; the rest were not."
     ),
 }
 
@@ -339,7 +343,10 @@ def present(name: str, r: dict[str, Any], c: CwmConfig, limits: LimitsConfig) ->
         callback = r.get("error_context", {}).get("callback")
         if r.get("error_type") == "InvalidActionError":
             error = (
-                "Invalid action from the controller. The environment rejected it: " + error
+                "Invalid action"
+                + (" from the controller" if name != "Act" else "")
+                + ". The environment rejected it: "
+                + error
             )
         elif callback in ("get_initial_state", "render", "step"):
             error = f"CWM {callback} failed: {error}"
@@ -402,6 +409,8 @@ STOPPED = {
     "controller_done": "the controller stopped",
     "goal_achieved": "the controller's goal was reached",
     "plan_exhausted": "the action list finished",
+    "actions_played": "all actions played",
+    "invalid_action": "invalid action",
     "environment_done": "the environment ended the episode",
     "controller_call_time_limit": "controller time limit",
     "controller_error": "controller error",
@@ -412,7 +421,7 @@ def summary_line(name: str, r: dict[str, Any], c: CwmConfig, limits: LimitsConfi
     """The one-line result printed above the observation when the experience buffer is off."""
     out = present(name, r, c, limits)
     reason = r.get("stop_reason", "")
-    if name == "RunController" and r.get("exploration_id") is not None:
+    if name in ("RunController", "Act") and r.get("exploration_id") is not None:
         limit = budget(reason, c, limits)
         stopped = STOPPED.get(reason) or (
             f"stopped at the limit of {limit['value']} {limit['unit']}"
@@ -420,7 +429,7 @@ def summary_line(name: str, r: dict[str, Any], c: CwmConfig, limits: LimitsConfi
             else reason.replace("_", " ")
         )
         n = r.get("real_actions", 0)
-        line = f"RunController {r['exploration_id']}: {stopped} after {n} action{'s' * (n != 1)}"
+        line = f"{name} {r['exploration_id']}: {stopped} after {n} action{'s' * (n != 1)}"
     else:
         text = REASONS.get(reason, "") if reason.startswith("reset_") else out["message"]
         line = f"{name}: {text[:1].lower()}{text[1:].rstrip('.')}"
