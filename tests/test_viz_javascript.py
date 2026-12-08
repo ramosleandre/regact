@@ -368,7 +368,8 @@ const sandbox = {document: {getElementById: () => ({})}, window: {addEventListen
 vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(process.argv[1], 'utf8').replace(/route\(\);\s*$/, ''), sandbox);
 vm.runInContext(String.raw`
-  const near = (a, b) => Math.abs(a - b) < 1e-9;
+  const near = (a, b) => Math.abs(a - b) < 1e-6;
+  _graph.ciLevel = 95;
   const reference = [[10, 1], [30, 2]];   // the reference plays 10 then 20 actions
   const run = (points) => ({exit_reason: 'solved', progress: {label: 'Levels', reference,
     points: points.map(([x, v]) => ({env_actions: x, value: v}))}});
@@ -385,6 +386,10 @@ vm.runInContext(String.raw`
   const spread = interval([2, 8], 'geo. std');   // geometric mean 4, times / divided by 2^sqrt(2)
   if (!near(spread.lo * spread.hi, 16) || !near(spread.hi / 4, 2 ** Math.SQRT2)) throw Error('geo. std');
   if (interval([0, 8], 'geo. std') !== null || interval([3], 'std') !== null) throw Error('no bar');
+  if (!near(tQuantile(0.975, 4), 2.7764451) || !near(tQuantile(0.95, 10), 1.8124611)) throw Error('t quantile');
+  const se = interval([1, 2, 3, 4], 'ste'), ci = interval([1, 2, 3, 4], 'CI');   // sd = sqrt(5/3), n = 4
+  if (!near(se.hi - 2.5, Math.sqrt(5 / 3) / 2)) throw Error('ste');
+  if (!near(ci.hi - 2.5, 3.1824463 * Math.sqrt(5 / 3) / 2)) throw Error('CI 95 with 3 df');
   const minigrid = {exit_reason: 'solved', success_rate: 1, env_moves: 50};
   if (!near(runRatio(levelActions(minigrid)), 1 / 50)) throw Error('inverse actions');
   if (levelActions({success_rate: 0, env_moves: 50}).size !== 0) throw Error('unsolved task');

@@ -296,7 +296,7 @@ async function loadSettings(scope) {
 }
 function currentSettings() {
   return {
-    version: 1, agg: _graph.agg, err: _graph.err, aggGames: _graph.aggGames, errGames: _graph.errGames, mask: _graph.mask, barScale: _graph.barScale,
+    version: 1, agg: _graph.agg, err: _graph.err, aggGames: _graph.aggGames, errGames: _graph.errGames, ciLevel: _graph.ciLevel, mask: _graph.mask, barScale: _graph.barScale,
     order: _graph.order, colors: _graph.colors, curveX: _graph.curveX, curveY: _graph.curveY, lineStyles: _graph.lineStyles,
     planeX: _graph.planeX, planeY: _graph.planeY, planeTask: _graph.planeTask, planeLast: _graph.planeLast,
     comparable: _graph.comparable,
@@ -327,7 +327,7 @@ function modelName(exp) {
 
 const _graph = {
   agg: "mean", err: "none", mask: false,   // agg/err: over a task's runs (seeds)
-  aggGames: "mean", errGames: "none",   // over the tasks (games): the Aggregated column (persisted)
+  aggGames: "mean", errGames: "none", ciLevel: 95,   // over the tasks (games): the Aggregated column (persisted)
   barScale: 1,   // barScale: x-axis bar-width zoom (persisted)
   curveX: "env actions",   // x axis of the progress curves (a CURVE_X key)
   curveY: null,   // reading of the progress drawn (a key of progress.curves; null: best so far)
@@ -351,6 +351,7 @@ function applySettings(s, specs) {
   _graph.err = s.err || "none";
   _graph.aggGames = AGGREGATORS[s.aggGames] ? s.aggGames : "mean";
   _graph.errGames = s.errGames || "none";
+  _graph.ciLevel = Number.isInteger(s.ciLevel) && s.ciLevel >= 50 && s.ciLevel <= 99 ? s.ciLevel : 95;
   _graph.mask = !!s.mask;
   _graph.barScale = typeof s.barScale === "number" ? s.barScale : 1;
   _graph.curveX = CURVE_X[s.curveX] ? s.curveX : "env actions";
@@ -518,8 +519,40 @@ function appendTaskThumbs(s, tasks, centerXOf, yTop, size) {
 // A grouped bar chart: x = task, one bar per experiment = agg over that (exp,task)'s runs. `mask`
 // drops crashed/unfinished runs first; `errMethod` adds error/interval bars (std around the MEAN,
 // or the min-max range) - the interval is independent of which aggregate sets the bar height.
-// The {lo, hi} error bar of values `xs` (null with fewer than 2, or "none"); std is centered on the
-// mean, geo. std multiplies / divides the geometric mean by exp(std of the logs).
+// Student's t quantile with `df` degrees of freedom: bisection on its CDF, from the regularized
+// incomplete beta function (continued fraction, as in Numerical Recipes' betacf).
+function betacf(a, b, x) {
+  let c = 1, d = 1 - (a + b) * x / (a + 1); d = 1 / (Math.abs(d) < 1e-300 ? 1e-300 : d);
+  let f = d;
+  for (let m = 1; m <= 200; m++) {
+    for (const num of [m * (b - m) * x / ((a + 2 * m - 1) * (a + 2 * m)), -(a + m) * (a + b + m) * x / ((a + 2 * m) * (a + 2 * m + 1))]) {
+      d = 1 + num * d; d = 1 / (Math.abs(d) < 1e-300 ? 1e-300 : d);
+      c = 1 + num / c; if (Math.abs(c) < 1e-300) c = 1e-300;
+      f *= d * c;
+    }
+  }
+  return f;
+}
+const lnGamma = (z) => {   // Lanczos
+  const g = [76.18009172947146, -86.50532032941677, 24.01409824083091, -1.231739572450155, 0.1208650973866179e-2, -0.5395239384953e-5];
+  let x = z, y = z, t = x + 5.5; t -= (x + 0.5) * Math.log(t);
+  let ser = 1.000000000190015; for (const c of g) ser += c / ++y;
+  return -t + Math.log(2.5066282746310005 * ser / x);
+};
+function incBeta(a, b, x) {
+  if (x <= 0) return 0; if (x >= 1) return 1;
+  const front = Math.exp(lnGamma(a + b) - lnGamma(a) - lnGamma(b) + a * Math.log(x) + b * Math.log(1 - x));
+  return x < (a + 1) / (a + b + 2) ? front * betacf(a, b, x) / a : 1 - front * betacf(b, a, 1 - x) / b;
+}
+function tQuantile(p, df) {   // p in (0.5, 1)
+  const cdf = (t) => 1 - 0.5 * incBeta(df / 2, 0.5, df / (df + t * t));
+  let lo = 0, hi = 1000;
+  for (let i = 0; i < 100; i++) { const mid = (lo + hi) / 2; if (cdf(mid) < p) lo = mid; else hi = mid; }
+  return (lo + hi) / 2;
+}
+// The {lo, hi} error bar of values `xs` (null with fewer than 2, or "none"); std, ste and CI are
+// centered on the mean (CI: Student's t at _graph.ciLevel %), geo. std multiplies / divides the
+// geometric mean by exp(std of the logs).
 function interval(xs, method) {
   if (method === "none" || xs.length < 2) return null;
   if (method === "range") return { lo: Math.min(...xs), hi: Math.max(...xs) };
@@ -531,7 +564,9 @@ function interval(xs, method) {
   }
   const mean = xs.reduce((a, b) => a + b, 0) / xs.length;
   const sd = Math.sqrt(xs.reduce((a, b) => a + (b - mean) ** 2, 0) / (xs.length - 1));
-  return { lo: mean - sd, hi: mean + sd };
+  const half = method === "ste" ? sd / Math.sqrt(xs.length)
+    : method === "CI" ? tQuantile(0.5 + _graph.ciLevel / 200, xs.length - 1) * sd / Math.sqrt(xs.length) : sd;
+  return { lo: mean - half, hi: mean + half };
 }
 function groupedBarChart(spec, group, expColor, aggName, errMethod, mask, gamesAggName, gamesErrMethod) {
   const { experiments, byExp } = group;
@@ -721,18 +756,23 @@ function progressChart(task, group, expColor, aggName, errMethod, mask, xName, o
     const at = grid.map((x) => (x <= lastEnd ? runs.map((r) => curveAt(r, x)) : []));
     const color = expColor(exp);
     if (errMethod !== "none") {
-      const band = at.map((xs) => {
-        if (xs.length < 2) return null;
-        if (errMethod === "range") return [Math.min(...xs), Math.max(...xs)];
-        const mean = xs.reduce((a, b) => a + b, 0) / xs.length;
-        const sd = Math.sqrt(xs.reduce((a, b) => a + (b - mean) ** 2, 0) / (xs.length - 1));
-        return [mean - sd, mean + sd];
-      });
-      grid.forEach((x, i) => {
-        if (!band[i] || i + 1 >= grid.length) return;
-        const yh = yOf(band[i][1]), yl = yOf(band[i][0]);
-        s.append(clipped(svg("rect", { class: "curve-band", x: xOf(x), y: yh, width: xOf(grid[i + 1]) - xOf(x), height: yl - yh, fill: color })));
-      });
+      const band = at.map((xs) => { const iv = interval(xs, errMethod); return iv && [iv.lo, iv.hi]; });
+      // One path per experiment (a closed step outline per stretch with a band): a rect per grid
+      // step made thousands of elements per chart.
+      let d = "";
+      for (let i = 0; i + 1 < grid.length;) {
+        if (!band[i]) { i++; continue; }
+        let j = i;
+        while (j + 1 < grid.length && band[j]) j++;   // band over grid[i] .. grid[j]
+        const up = [], down = [];
+        for (let k = i; k < j; k++) {
+          up.push(`${xOf(grid[k])},${yOf(band[k][1])}`, `${xOf(grid[k + 1])},${yOf(band[k][1])}`);
+          down.unshift(`${xOf(grid[k + 1])},${yOf(band[k][0])}`, `${xOf(grid[k])},${yOf(band[k][0])}`);   // right to left
+        }
+        d += `M${up.join("L")}L${down.join("L")}Z`;
+        i = j;
+      }
+      if (d) s.append(clipped(svg("path", { class: "curve-band", d, fill: color })));
     }
     if (_graph.perRun.has(exp))
       for (const run of runs) {
@@ -1088,11 +1128,26 @@ function segBtns(label, options, current, onPick) {
   return seg;
 }
 function controlBar(redraw) {
-  const errs = ["none", "std", "geo. std", "range"];
+  const errs = ["none", "std", "ste", "CI", "geo. std", "range"];
+  const sliders = [];   // the CI level, shared by both rows; each row shows it while CI is picked
+  const ciSlider = () => {
+    const label = h("span", "muted", `${_graph.ciLevel}%`);
+    const sl = h("input"); sl.type = "range"; sl.min = "50"; sl.max = "99"; sl.step = "1"; sl.value = String(_graph.ciLevel);
+    sl.title = "confidence level of the CI (Student's t over the values)";
+    sl.oninput = () => { for (const [other, text] of sliders) { other.value = sl.value; text.textContent = `${sl.value}%`; } };
+    sl.onchange = () => { _graph.ciLevel = Number(sl.value); redraw(); };
+    sliders.push([sl, label]);
+    return h("label", "widthctl", h("span", "muted", "CI"), sl, label);
+  };
+  const ciSeeds = ciSlider(), ciGames = ciSlider();
+  const showCi = () => {
+    ciSeeds.style.display = _graph.err === "CI" ? "" : "none";
+    ciGames.style.display = _graph.errGames === "CI" ? "" : "none";
+  };
   const agg = segBtns("aggregate:", Object.keys(AGGREGATORS), _graph.agg, (n) => { _graph.agg = n; redraw(); });
-  const err = segBtns("error bars:", errs, _graph.err, (n) => { _graph.err = n; redraw(); });
+  const err = segBtns("error bars:", errs, _graph.err, (n) => { _graph.err = n; showCi(); redraw(); });
   const aggGames = segBtns("aggregate:", Object.keys(AGGREGATORS), _graph.aggGames, (n) => { _graph.aggGames = n; redraw(); });
-  const errGames = segBtns("error bars:", errs, _graph.errGames, (n) => { _graph.errGames = n; redraw(); });
+  const errGames = segBtns("error bars:", errs, _graph.errGames, (n) => { _graph.errGames = n; showCi(); redraw(); });
   const cb = h("input"); cb.type = "checkbox"; cb.id = "mask-crashed"; cb.checked = _graph.mask;
   cb.onchange = () => { _graph.mask = cb.checked; redraw(); };
   const mask = h("label", "maskctl"); mask.htmlFor = "mask-crashed";
@@ -1102,9 +1157,10 @@ function controlBar(redraw) {
   sl.value = String(_graph.barScale); sl.title = "bar width";
   sl.oninput = () => { _graph.barScale = Number(sl.value); redraw(); };
   const width = h("label", "widthctl", h("span", "muted", "bar width"), sl);
+  showCi();
   return h("div", null,
-    h("div", "controlbar", h("span", "aggscope", "across seeds"), agg, err, mask, width),
-    h("div", "controlbar", h("span", "aggscope", "across games"), aggGames, errGames));
+    h("div", "controlbar", h("span", "aggscope", "across seeds"), agg, err, ciSeeds, mask, width),
+    h("div", "controlbar", h("span", "aggscope", "across games"), aggGames, errGames, ciGames));
 }
 function metricControls(specs, redraw) {
   const panel = h("div", "controls", h("div", "h", "Metrics"));
