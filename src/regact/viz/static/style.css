@@ -196,8 +196,6 @@ main:has(.graphs) { max-width: none; }
 .seg { display: inline-flex; align-items: center; gap: 6px; }
 .maskctl { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px; color: var(--muted); }
 .widthctl { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
-.widthctl.gammactl input[type=range] { width: 220px; }
-.gammaval { font-variant-numeric: tabular-nums; min-width: 230px; }
 .widthctl input[type=range] { width: 120px; accent-color: var(--accent); cursor: pointer; }
 .exp-leg { display: inline-flex; align-items: center; }
 .leg-label { cursor: pointer; }
@@ -313,8 +311,8 @@ main:has(.replay) { max-width: none; }
   .graphlayout { grid-template-columns: minmax(0, 1fr); }
   .gsidebar { position: static; }
   .widthctl { flex-wrap: wrap; }
-  .widthctl.gammactl input[type=range] { width: 160px; }
-  .gammaval { min-width: 0; }
   .zoomrow, .aggbar, .ctl, .exprow, .avm, .cardhead, .benchhead, .panelnav { flex-wrap: wrap; }
   .chartlegend { width: auto; max-width: 100%; }
 }
+.nodata { min-height: 270px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; font-size: 15px; }
+.aggscope { font-weight: 600; min-width: 170px; }

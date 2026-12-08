@@ -22,7 +22,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from regact.viz import reader, replay
+from regact.viz import reader, replay, spend
 from regact.viz.metrics import game_metrics
 
 _STATIC = Path(__file__).parent / "static"
@@ -97,6 +97,21 @@ def _experiment_of(game_relpath: str) -> str:
     return parts[0] if parts else game_relpath
 
 
+def _place_spend(result: dict[str, Any], run: dict[str, Any]) -> None:
+    """The run's output tokens and API cost, and each progress point's at its tool call."""
+    result["output_tokens"] = run["output_tokens"]
+    result["api_cost"] = run["api_cost"]
+    by_call = run["by_call"]
+    progress = result.get("progress") or {}
+    if not by_call or not progress:
+        return
+    for points in [progress.get("points") or [], *(progress.get("curves") or {}).values()]:
+        for point in points:
+            calls = point.get("tool_calls")
+            if calls is not None:
+                point["output_tokens"], point["api_cost"] = by_call[min(calls, len(by_call) - 1)]
+
+
 def build_app(experiment_dir: str, only: set[str] | None = None) -> FastAPI:
     """``only``, when given, is the set of games the listings show (a public export's selection)."""
     app = FastAPI(title="regact viz")
@@ -149,6 +164,8 @@ def build_app(experiment_dir: str, only: set[str] | None = None) -> FastAPI:
                 elif "novel_prediction" in state:  # the protocol compares real steps with a CWM
                     with contextlib.suppress(Exception), cwm_viewer.database(root / name) as db:
                         result["novel_prediction"] = novel_prediction(db)
+        with contextlib.suppress(Exception):
+            _place_spend(result, spend.run_spend(root / name, view))
         return result
 
     def listed() -> list[str]:

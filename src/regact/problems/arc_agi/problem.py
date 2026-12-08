@@ -344,7 +344,7 @@ class ArcAgiProblem(BaseProblem):
 
     name = "arc_agi"
     frame_cells = "hex"
-    main_metrics = ("rhae", "lrhae_uncapped", "mean_relative_actions")
+    main_metrics = ("rhae", "lrhae_uncapped")
     progress_label = "Levels completed"
 
     def __init__(

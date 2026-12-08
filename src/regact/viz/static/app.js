@@ -16,6 +16,8 @@ const clear = (el) => el.replaceChildren();
 const fmt = (n) => (n == null ? "—" : Intl.NumberFormat().format(n));
 const pct = (x) => (x == null ? "—" : (x * 100).toFixed(0) + "%");
 const pct1 = (x) => (x == null ? "\u2014" : (x * 100).toFixed(1) + "%");  // low scores (RHAE) need the decimal
+const usd = (x) => (x == null ? "\u2014" : "$" + (x < 10 ? x.toFixed(2) : Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(x)));
+const fmtRound = (x) => fmt(x == null ? x : Math.round(x));
 const dur = (s) => { s = Math.round(s || 0); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
 // Game-agnostic: format an opaque aggregate dict as "key val · key val", skipping
 // bookkeeping keys. Each game owns its metric names (ARC: levels/rhae, MiniGrid: reward).
@@ -142,7 +144,7 @@ function gameCard(g) {
   card.append(h("div", null, statusBadge(m), " ",
     h("span", "badge", aggLine(m.final_aggregate)), " ",
     h("span", "badge", dur(m.duration_s)), " ",
-    h("span", "badge", `out ${fmt(m.tokens.output)} tok`)));
+    h("span", "badge", `out ${fmt(m.output_tokens)} tok`)));
   card.onclick = () => { location.hash = "game/" + encodeURIComponent(g.name); };
   return card;
 }
@@ -238,6 +240,7 @@ function statusBadge(m) {
 // are auto-discovered from each run's final_aggregate so the panel stays game-agnostic.
 const _THEME = { good: "#4ec9a4", warn: "#e0c060", bad: "#e06c6c", muted: "#9aa3b2" };
 const _EXP_PALETTE = ["#5aa9e6", "#4ec9a4", "#e0c060", "#e06c6c", "#7d8bd4", "#d47db0", "#8bd47d", "#d4a37d"];
+const _DERIVED_SKIP = new Set(["mean_relative_actions"]);  // still recorded; the HA Ratio replaces it
 const _AGG_SKIP = new Set(["n_episodes", "n_errors", "success_rate"]);  // shown elsewhere / bookkeeping
 // `def: true` = a Main metric: shown in the game overview's Main-metrics table AND activated by
 // default in the Graphs panel. Score metrics carry `score: <key>` instead: they are Main only when
@@ -255,7 +258,8 @@ const FRAMEWORK_METRICS = [
   { key: "n_runs", label: "Number of runs", count: true },  // runs of this task (not aggregated)
   { key: "iterations", label: "Iterations", get: (m) => m.n_turns, fmt: fmt },
   { key: "submissions", label: "Submissions", get: (m) => m.n_submissions, fmt: fmt },
-  { key: "output_tokens", label: "Output tokens", get: (m) => m.tokens && m.tokens.output, fmt: fmt },
+  { key: "output_tokens", label: "Output tokens", get: (m) => m.output_tokens, fmt: fmt },
+  { key: "api_cost", label: "API cost", get: (m) => m.api_cost, fmt: usd },
   { key: "cache_read", label: "Cache tokens", get: (m) => m.tokens && m.tokens.cache_read, fmt: fmt },
   { key: "thinking_chars", label: "Thinking chars", get: (m) => m.thinking_chars, fmt: fmt },
 ];
@@ -265,6 +269,8 @@ const AGGREGATORS = {
   median: (xs) => { const s = [...xs].sort((a, b) => a - b), i = s.length >> 1; return s.length % 2 ? s[i] : (s[i - 1] + s[i]) / 2; },
   min: (xs) => Math.min(...xs),
   max: (xs) => Math.max(...xs),
+  "geo. mean": (xs) => (xs.some((x) => x < 0) ? null : xs.some((x) => x === 0) ? 0
+    : Math.exp(xs.reduce((a, x) => a + Math.log(x), 0) / xs.length)),
 };
 // A run "finished" iff it ended for a reason of the task itself (solved, a budget, gave up...).
 // Dropped when masking: a run still going or whose process died (no exit_reason), and one that
@@ -290,9 +296,9 @@ async function loadSettings(scope) {
 }
 function currentSettings() {
   return {
-    version: 1, agg: _graph.agg, err: _graph.err, mask: _graph.mask, barScale: _graph.barScale,
+    version: 1, agg: _graph.agg, err: _graph.err, aggGames: _graph.aggGames, errGames: _graph.errGames, mask: _graph.mask, barScale: _graph.barScale,
     order: _graph.order, colors: _graph.colors, curveX: _graph.curveX, curveY: _graph.curveY, lineStyles: _graph.lineStyles,
-    gamma: _graph.gamma, comparable: _graph.comparable,
+    comparable: _graph.comparable,
     hidden: [..._graph.hidden], active: [..._graph.active], known: _graph.known,
     perRun: [..._graph.perRun], muted: [..._graph.muted],
   };
@@ -319,7 +325,9 @@ function modelName(exp) {
 }
 
 const _graph = {
-  agg: "mean", err: "none", mask: false, barScale: 1,   // barScale: x-axis bar-width zoom (persisted)
+  agg: "mean", err: "none", mask: false,   // agg/err: over a task's runs (seeds)
+  aggGames: "mean", errGames: "none",   // over the tasks (games): the Aggregated column (persisted)
+  barScale: 1,   // barScale: x-axis bar-width zoom (persisted)
   curveX: "env actions",   // x axis of the progress curves (a CURVE_X key)
   curveY: null,   // reading of the progress drawn (a key of progress.curves; null: best so far)
   active: new Set(),  // set by applySettings: saved selection, else the Main metrics
@@ -329,7 +337,6 @@ const _graph = {
   muted: new Set(), perRun: new Set(),
   zoom: {},   // x measure -> [from, to] shown by the progress charts (not saved: drag to set)
   lineStyles: {},   // experiment -> a LINE_STYLES key for its progress curves (persisted)
-  gamma: 1,   // discount of the progress-curve area (persisted)
   comparable: false,   // efficiency scores cut where the shortest experiment ends (persisted)
 };
 const LINE_STYLES = { solid: "", dashed: "8 4", dotted: "2 3", "dash-dot": "8 3 2 3" };
@@ -340,6 +347,8 @@ const LINE_STYLES = { solid: "", dashed: "8 4", dotted: "2 3", "dash-dot": "8 3 
 function applySettings(s, specs) {
   _graph.agg = s.agg || "mean";
   _graph.err = s.err || "none";
+  _graph.aggGames = AGGREGATORS[s.aggGames] ? s.aggGames : "mean";
+  _graph.errGames = s.errGames || "none";
   _graph.mask = !!s.mask;
   _graph.barScale = typeof s.barScale === "number" ? s.barScale : 1;
   _graph.curveX = CURVE_X[s.curveX] ? s.curveX : "env actions";
@@ -347,7 +356,6 @@ function applySettings(s, specs) {
   _graph.order = Array.isArray(s.order) ? s.order : [];
   _graph.colors = (s.colors && typeof s.colors === "object") ? s.colors : {};
   _graph.lineStyles = (s.lineStyles && typeof s.lineStyles === "object") ? s.lineStyles : {};
-  _graph.gamma = typeof s.gamma === "number" && s.gamma >= 0 && s.gamma <= 1 ? s.gamma : 1;
   _graph.comparable = !!s.comparable;
   _graph.hidden = new Set(Array.isArray(s.hidden) ? s.hidden : []);
   _graph.perRun = new Set(Array.isArray(s.perRun) ? s.perRun : []);
@@ -382,8 +390,8 @@ function moveExp(exp, delta, allExps, redraw) {
 }
 
 const expLeaf = (e) => String(e).split("/").pop();
-const _AVG_COL = " avg";  // synthetic trailing "Averaged" column key (never collides with a real task)
-const shortTask = (t) => (t === _AVG_COL ? "Averaged" : String(t).replace(/^MiniGrid-/, "").replace(/-v\d+$/, ""));
+const _AVG_COL = " avg";  // synthetic trailing "Aggregated" column key (never collides with a real task)
+const shortTask = (t) => (t === _AVG_COL ? "Aggregated" : String(t).replace(/^MiniGrid-/, "").replace(/-v\d+$/, ""));
 const statusColor = (s) => (s === "agent_exit" ? _THEME.good : /limit/.test(s) ? _THEME.warn : s === "running" ? _THEME.muted : _THEME.bad);
 const txt = (s) => document.createTextNode(s);
 function svg(tag, attrs, ...kids) {
@@ -420,14 +428,14 @@ function metricSpecs(games) {
   const seenDrv = new Set();
   for (const g of games)
     for (const [k, v] of Object.entries(g.metrics.derived_metrics || {}))
-      if (typeof v === "number" && !seenDrv.has(k)) {
+      if (typeof v === "number" && !seenDrv.has(k) && !_DERIVED_SKIP.has(k)) {
         seenDrv.add(k);
         specs.push({ key: "derived:" + k, label: k.replace(/_/g, "-").toUpperCase(), fmt: pct1, score: k,
           get: (m) => m.derived_metrics && m.derived_metrics[k] });
       }
   // CWM: the share of never-seen observations the accepted model predicted exactly.
   if (games.some((g) => g.metrics.novel_prediction))
-    specs.push({ key: "novel_prediction", label: "New observations predicted", fmt: pct, def: true,
+    specs.push({ key: "novel_prediction", label: "Novel observations prediction accuracy", fmt: pct, def: true,
       get: (m) => m.novel_prediction && m.novel_prediction.rate });
   // A stochastic CWM: the bits its last accepted version pays per recorded step (lower is better).
   if (games.some((g) => g.metrics.cwm_bits_per_step))
@@ -436,12 +444,14 @@ function metricSpecs(games) {
   // The problem's progress (ARC: levels completed) as a curve over what each run spent.
   const prog = games.map((g) => g.metrics.progress).find((p) => p && p.label);
   if (prog) specs.push({ key: "progress", label: prog.label + " over the run", curve: true, def: true });
-  // Its discounted area, where a reference player gives a scale to compare with (ARC).
-  if (prog && games.some((g) => g.metrics.progress && (g.metrics.progress.reference || []).length))
-    specs.push({ key: "progress_auc", label: "Area under " + prog.label.toLowerCase(), auc: true, def: true });
-  // Each level's actions over the reference player's on that level (mean relative actions, level by level).
-  if (prog && games.some((g) => g.metrics.progress && (g.metrics.progress.reference || []).length))
-    specs.push({ key: "relative_levels", label: "Relative actions over levels", levels: true, def: true });
+  // Action efficiency per completed level (see ratioSpec): against the reference player when the
+  // problem has one, else inverse actions for problems without progress (MiniGrid).
+  const withRef = games.some((g) => ((g.metrics.progress || {}).reference || []).length);
+  if (withRef || (games.length && games.every((g) => !g.metrics.progress && g.metrics.success_rate != null))) {
+    const optimal = games.some((g) => (g.metrics.main_metrics || []).includes("roae"));
+    specs.push({ key: "action_ratio", label: !withRef ? "Inverse actions" : optimal ? "OA Ratio" : "HA Ratio",
+      fmt: (x) => (x == null ? "\u2014" : x < 0.01 ? x.toPrecision(2) : x.toFixed(2)), ratio: true, def: true, get: (m) => runRatio(levelActions(m)) });
+  }
   specs.push(STATUS_METRIC);
   const mains = new Set(games.flatMap((g) => g.metrics.main_metrics || []));
   for (const s of specs) s.main = !!(s.def || (s.score && mains.has(s.score)));
@@ -486,7 +496,7 @@ const taskIconSrc = (task) => "static/icons_tasks/" + String(task).replace(/[^A-
 const _THUMB_GAP = 6;
 function appendTaskThumbs(s, tasks, centerXOf, yTop, size) {
   tasks.forEach((task, ti) => {
-    if (task === _AVG_COL) return;   // the "Averaged" column has no task to preview
+    if (task === _AVG_COL) return;   // the "Aggregated" column has no task to preview
     const img = svg("image", {
       x: centerXOf(ti) - size / 2, y: yTop, width: size, height: size,
       href: taskIconSrc(task),
@@ -501,9 +511,24 @@ function appendTaskThumbs(s, tasks, centerXOf, yTop, size) {
 // A grouped bar chart: x = task, one bar per experiment = agg over that (exp,task)'s runs. `mask`
 // drops crashed/unfinished runs first; `errMethod` adds error/interval bars (std around the MEAN,
 // or the min-max range) - the interval is independent of which aggregate sets the bar height.
-function groupedBarChart(spec, group, expColor, aggName, errMethod, mask) {
+// The {lo, hi} error bar of values `xs` (null with fewer than 2, or "none"); std is centered on the
+// mean, geo. std multiplies / divides the geometric mean by exp(std of the logs).
+function interval(xs, method) {
+  if (method === "none" || xs.length < 2) return null;
+  if (method === "range") return { lo: Math.min(...xs), hi: Math.max(...xs) };
+  if (method === "geo. std") {
+    if (xs.some((x) => x <= 0)) return null;
+    const logs = xs.map(Math.log), mu = logs.reduce((a, b) => a + b, 0) / logs.length;
+    const g = Math.exp(mu), f = Math.exp(Math.sqrt(logs.reduce((a, b) => a + (b - mu) ** 2, 0) / (logs.length - 1)));
+    return { lo: g / f, hi: g * f };
+  }
+  const mean = xs.reduce((a, b) => a + b, 0) / xs.length;
+  const sd = Math.sqrt(xs.reduce((a, b) => a + (b - mean) ** 2, 0) / (xs.length - 1));
+  return { lo: mean - sd, hi: mean + sd };
+}
+function groupedBarChart(spec, group, expColor, aggName, errMethod, mask, gamesAggName, gamesErrMethod) {
   const { experiments, byExp } = group;
-  const agg = AGGREGATORS[aggName];
+  const agg = AGGREGATORS[aggName], gamesAgg = AGGREGATORS[gamesAggName];
   const runsOf = (exp, task) => {
     const runs = (byExp.get(exp) && byExp.get(exp).get(task)) || [];
     return mask ? runs.filter(isValidRun) : runs;
@@ -515,35 +540,29 @@ function groupedBarChart(spec, group, expColor, aggName, errMethod, mask) {
     const xs = seriesOf(exp, task);
     return xs.length ? agg(xs) : null;
   };
-  const errOf = (exp, task) => {                 // {lo, hi} interval, or null (needs >= 2 runs)
-    if (errMethod === "none" || spec.count) return null;
-    const xs = seriesOf(exp, task);
-    if (xs.length < 2) return null;
-    if (errMethod === "range") return { lo: Math.min(...xs), hi: Math.max(...xs) };
-    const mean = xs.reduce((a, b) => a + b, 0) / xs.length;                            // std: centered
-    const sd = Math.sqrt(xs.reduce((a, b) => a + (b - mean) ** 2, 0) / (xs.length - 1)); // on the mean
-    return { lo: mean - sd, hi: mean + sd };
-  };
+  const errOf = (exp, task) => (spec.count ? null : interval(seriesOf(exp, task), errMethod));
   // Only keep tasks with at least one value: with the mask on, a task whose runs are all
   // crashed/unfinished (or that never reported this metric) gets no phantom x-axis column.
   const tasks = group.tasks.filter((task) => experiments.some((exp) => val(exp, task) != null));
-  // A trailing "Averaged" column (only with >= 2 tasks): per experiment, the mean of the metric over
-  // the tasks that HAVE a value - so absent tasks (and, with the mask on, all-crashed tasks, which
-  // are already dropped from `tasks`) never count toward the mean.
-  const avgOf = (exp) => {
-    const vs = tasks.map((t) => val(exp, t)).filter((v) => v != null);
-    return vs.length ? vs.reduce((a, b) => a + b, 0) / vs.length : null;
-  };
+  if (!tasks.length) return null;
+  // A trailing "Aggregated" column (only with >= 2 tasks): per experiment, the aggregate of the metric
+  // over the tasks that HAVE a value - so absent tasks (and, with the mask on, all-crashed tasks,
+  // which are already dropped from `tasks`) never count toward it.
+  const taskVals = (exp) => tasks.map((t) => val(exp, t)).filter((v) => v != null);
+  const avgOf = (exp) => { const vs = taskVals(exp); return vs.length ? gamesAgg(vs) : null; };
   const cols = tasks.length >= 2 ? [...tasks, _AVG_COL] : tasks;
   const colVal = (exp, col) => (col === _AVG_COL ? avgOf(exp) : val(exp, col));
-  const colErr = (exp, col) => (col === _AVG_COL ? null : errOf(exp, col));  // no interval on the mean
+  const colErr = (exp, col) => (col === _AVG_COL ? (spec.count ? null : interval(taskVals(exp), gamesErrMethod)) : errOf(exp, col));
   let max = 0;
-  for (const t of tasks) for (const e of experiments) {   // a mean <= max(tasks), so tasks bound the axis
+  for (const t of tasks) for (const e of experiments) {   // an aggregate <= max(tasks), so tasks bound the axis
     const v = val(e, t); if (v != null) max = Math.max(max, v);
     const eb = errOf(e, t); if (eb) max = Math.max(max, eb.hi);   // keep error bars in view
     if (_graph.perRun.has(e) && !spec.count) max = Math.max(max, ...seriesOf(e, t));   // and run ticks
   }
   for (const t of tasks) if (spec.refOf && spec.refOf(t) != null) max = Math.max(max, spec.refOf(t));
+  if (cols.includes(_AVG_COL)) for (const e of experiments) {   // the Aggregated column's own error bar
+    const eb = colErr(e, _AVG_COL); if (eb) max = Math.max(max, eb.hi);
+  }
   max = max || 1;
   const { padL, padB, padR, padT, H } = _chartPad(cols);
   const slot = Math.max(2, 20 * _graph.barScale);   // per-experiment bar width (bar-width slider)
@@ -569,7 +588,7 @@ function groupedBarChart(spec, group, expColor, aggName, errMethod, mask) {
       const sepX = padL + ci * groupW;
       s.append(svg("line", { class: "gridline", x1: sepX, y1: padT, x2: sepX, y2: base }));
     }
-    const colName = col === _AVG_COL ? "Averaged" : col;
+    const colName = col === _AVG_COL ? "Aggregated" : col;
     experiments.forEach((exp, ei) => {
       const v = colVal(exp, col);
       if (v == null) return;
@@ -611,9 +630,11 @@ function groupedBarChart(spec, group, expColor, aggName, errMethod, mask) {
 // and the line ends with the last of them; the mask drops crashed / unfinished runs altogether. A
 // run's own line (legend, third state) ends where that run stopped.
 const CURVE_X = {
-  "env actions": { point: "env_actions", end: (m) => m.env_moves, fmt: fmt },
-  "tool calls": { point: "tool_calls", end: (m) => m.n_tool_calls, fmt: fmt },
+  "env actions": { point: "env_actions", end: (m) => m.env_moves, fmt: fmtRound },
+  "tool calls": { point: "tool_calls", end: (m) => m.n_tool_calls, fmt: fmtRound },
   "time": { point: "seconds", end: (m) => m.duration_s, fmt: dur },
+  "output tokens": { point: "output_tokens", end: (m) => m.output_tokens, fmt: fmtRound },
+  "API cost": { point: "api_cost", end: (m) => m.api_cost, fmt: usd },
 };
 // The readings of the progress the shown runs offer; without one chosen, the best value so far.
 const BEST_SO_FAR = "best so far";
@@ -631,72 +652,6 @@ function curveRuns(exp, task, group, mask, X) {
     runs.push({ pts, done, won, end: Math.max(Number(X.end(m)) || 0, ...pts.map((q) => q[0])) });
   }
   return runs;
-}
-// Per run, the actions it spent on each level it completed over the reference player's actions on
-// that level; aggregated per level over the runs that completed it.
-function relativeLevelsChart(task, group, expColor, aggName, errMethod, mask) {
-  const X = CURVE_X["env actions"], agg = AGGREGATORS[aggName];
-  const ms = group.experiments.flatMap((exp) => (group.byExp.get(exp) && group.byExp.get(exp).get(task)) || []);
-  const reference = ((ms.find((m) => m.progress && (m.progress.reference || []).length) || {}).progress || {}).reference || [];
-  if (!reference.length) return null;
-  const baseline = reference.map(([x], i) => x - (i ? reference[i - 1][0] : 0));
-  const ratios = (run) => {   // [ratio per completed level], from the levels-over-actions points
-    const solved = [];
-    let best = 0;
-    for (const [x, v] of [...run.pts].sort((a, b) => a[0] - b[0])) while (best < v) { solved.push(x); best += 1; }
-    return solved.slice(0, baseline.length).map((x, i) => (x - (i ? solved[i - 1] : 0)) / baseline[i]);
-  };
-  const series = group.experiments.map((exp) => ({ exp, runs: curveRuns(exp, task, group, mask, X).map(ratios) }))
-    .filter((sr) => sr.runs.length);
-  if (!series.length) return null;
-  const L = baseline.length;
-  const perLevel = series.map(({ exp, runs }) => ({ exp, runs, levels: Array.from({ length: L }, (_, i) =>
-    runs.map((r) => r[i]).filter((v) => v != null && Number.isFinite(v))) }));
-  const values = perLevel.flatMap((sr) => sr.levels.flat());
-  const yMax = Math.max(1.5, ...values) * 1.05;
-  const room = (typeof window !== "undefined" && window.innerWidth) || 0;
-  const padL = 44, padR = 16, padT = 10, padB = 30, W = Math.max(420, Math.min(1100, room - 500)), H = 240;
-  const xOf = (i) => padL + (W - padL - padR) * (L > 1 ? i / (L - 1) : 0.5);
-  const yOf = (v) => padT + (H - padT - padB) * (1 - Math.min(1, v / yMax));
-  const s = svg("svg", { class: "chart", width: W, height: H, viewBox: `0 0 ${W} ${H}` });
-  const step = yMax > 4 ? 1 : 0.5;
-  for (let v = 0; v <= yMax; v += step) {
-    s.append(svg("line", { class: "gridline", x1: padL, y1: yOf(v), x2: W - padR, y2: yOf(v) }));
-    s.append(svg("text", { class: "ylab", x: padL - 6, y: yOf(v) + 3, "text-anchor": "end" }, txt(String(v))));
-  }
-  for (let i = 0; i < L; i++)
-    s.append(svg("text", { class: "xlab", x: xOf(i), y: H - padB + 16, "text-anchor": "middle" }, txt("L" + (i + 1))));
-  s.append(svg("path", { class: "curve-ref", d: `M${xOf(0)},${yOf(1)} H${xOf(L - 1)}` }));
-  for (const { exp, runs, levels } of perLevel) {
-    const color = expColor(exp);
-    if (_graph.perRun.has(exp))
-      for (const r of runs) {
-        const d = r.map((v, i) => `${i ? "L" : "M"}${xOf(i)},${yOf(v)}`).join(" ");
-        if (d) s.append(svg("path", { class: "curve-run", stroke: color, d }));
-      }
-    const pts = levels.map((xs, i) => (xs.length ? [i, agg(xs), xs] : null)).filter(Boolean);
-    if (errMethod !== "none")
-      for (const [i, , xs] of pts) {
-        if (xs.length < 2) continue;
-        let lo, hi;
-        if (errMethod === "range") { lo = Math.min(...xs); hi = Math.max(...xs); }
-        else {
-          const mean = xs.reduce((a, b) => a + b, 0) / xs.length;
-          const sd = Math.sqrt(xs.reduce((a, b) => a + (b - mean) ** 2, 0) / (xs.length - 1));
-          lo = mean - sd; hi = mean + sd;
-        }
-        s.append(svg("line", { stroke: color, "stroke-width": 2, opacity: 0.5, x1: xOf(i), x2: xOf(i), y1: yOf(Math.max(0, lo)), y2: yOf(hi) }));
-      }
-    let d = "", prev = null;
-    for (const [i, v] of pts) { d += `${prev === i - 1 ? " L" : " M"}${xOf(i)},${yOf(v)}`; prev = i; }
-    s.append(svg("path", { class: "curve-line", stroke: color, d }));
-    for (const [i, v, xs] of pts) {
-      const dot = svg("circle", { cx: xOf(i), cy: yOf(v), r: 3.5, fill: color });
-      dot.append(svg("title", {}, txt(`${exp}\nlevel ${i + 1}: ${v.toFixed(2)} (${aggName} of ${xs.length} run${xs.length > 1 ? "s" : ""})`)));
-      s.append(dot);
-    }
-  }
-  return s;
 }
 const curveAt = (run, x) => { let v = 0; for (const [px, pv] of run.pts) if (px <= x) v = pv; return v; };
 let _clipIds = 0;
@@ -736,7 +691,7 @@ function progressChart(task, group, expColor, aggName, errMethod, mask, xName, o
     s.append(svg("text", { class: "ylab", x: padL - 6, y: yOf(v) + 3, "text-anchor": "end" }, txt(String(v))));
   }
   for (const f of [0, 0.25, 0.5, 0.75, 1])
-    s.append(svg("text", { class: "xlab", x: xOf(x0 + (x1 - x0) * f), y: H - padB + 16, "text-anchor": "middle" }, txt(X.fmt(Math.round(x0 + (x1 - x0) * f)))));
+    s.append(svg("text", { class: "xlab", x: xOf(x0 + (x1 - x0) * f), y: H - padB + 16, "text-anchor": "middle" }, txt(X.fmt(x0 + (x1 - x0) * f))));
   const steps = (ys, xs = grid) => {   // step-after path through (xs[i], ys[i]); null = no run there
     let d = "", pen = false;
     xs.forEach((x, i) => {
@@ -789,44 +744,7 @@ function progressChart(task, group, expColor, aggName, errMethod, mask, xName, o
   return { chart: s, hasRef: ref.length > 0 };
 }
 
-// The discounted area under a progress step curve: the integral of gamma^x * value over [0, horizon],
-// exact on each step (so it also holds for seconds). gamma = 1 is the plain area (levels x actions).
-function discountedArea(pts, horizon, gamma) {
-  const lg = Math.log(gamma);
-  const piece = (a, b) => (gamma === 1 ? b - a : gamma === 0 ? 0 : Math.pow(gamma, a) * Math.expm1((b - a) * lg) / lg);
-  let area = 0, value = 0, from = 0;
-  for (const [x, v] of [...pts].sort((p, q) => p[0] - q[0])) {
-    if (x >= horizon) break;
-    if (x > from) { area += value * piece(from, x); from = x; }
-    value = v;
-  }
-  return horizon > from ? area + value * piece(from, horizon) : area;
-}
-// Up to where every shown experiment still has a curve: the shortest of their aggregate lines.
-function areaHorizon(task, group, mask, X) {
-  const ends = group.experiments.map((exp) => curveRuns(exp, task, group, mask, X))
-    .filter((runs) => runs.length).map((runs) => Math.max(...runs.map((r) => r.end)));
-  return ends.length ? Math.min(...ends) : null;
-}
-// The bar-chart spec of the area: each run's area up to its game's horizon, a run that stopped
-// earlier keeping its last value (as in the aggregate curve), and the reference player's area.
-function areaSpec(spec, group, mask, xName, gamma) {
-  const X = CURVE_X[xName], byRun = new Map(), refs = new Map(), horizons = new Map();
-  for (const task of group.tasks) {
-    const horizon = areaHorizon(task, group, mask, X);
-    if (horizon == null) continue;
-    horizons.set(task, horizon);
-    for (const exp of group.experiments)
-      for (const m of (group.byExp.get(exp) && group.byExp.get(exp).get(task)) || []) {
-        const pts = ((m.progress || {}).points || []).map((q) => [q[X.point], q.value]);
-        if (pts.length && pts.every((q) => q[0] != null)) byRun.set(m, discountedArea(pts, horizon, gamma));
-        const reference = (m.progress || {}).reference || [];
-        if (xName === "env actions" && reference.length && !refs.has(task)) refs.set(task, discountedArea(reference, horizon, gamma));
-      }
-  }
-  return { ...spec, get: (m) => byRun.get(m), refOf: (task) => refs.get(task), horizons };
-}
-// RHAE, LRHAE-Uncapped and mean relative actions of a run as if it had stopped after `horizon`
+// RHAE and LRHAE-Uncapped of a run as if it had stopped after `horizon`
 // env actions, computed as problems/arc_agi/scoring.py does: a level completed later counts as not
 // completed. `reference` is the human's cumulative actions at each level, so it also gives the
 // levels to win.
@@ -838,7 +756,7 @@ function efficiencyScores(points, reference, horizon) {
     if (x > horizon) break;
     while (best < v) { solved.push(x); best += 1; }
   }
-  let total = 0, solvedWeight = 0, capped = 0, linear = 0, relative = 0, nSolved = 0;
+  let total = 0, solvedWeight = 0, capped = 0, linear = 0;
   reference.forEach(([x], i) => {
     const weight = i + 1, baseline = x - (i ? reference[i - 1][0] : 0);
     const actions = i < solved.length ? solved[i] - (i ? solved[i - 1] : 0) : 0;
@@ -848,17 +766,13 @@ function efficiencyScores(points, reference, horizon) {
       capped += Math.min(_LEVEL_CAP, ratio * ratio) * weight;
       linear += ratio * weight;
       solvedWeight += weight;
-      relative += actions / baseline;
-      nSolved += 1;
     }
   });
-  return total ? { rhae: Math.min(solvedWeight, capped) / total, lrhae_uncapped: linear / total,
-                   mean_relative_actions: nSolved ? relative / nSolved : null } : null;
+  return total ? { rhae: Math.min(solvedWeight, capped) / total, lrhae_uncapped: linear / total } : null;
 }
 // ROAE/LROAE are the same scores against an optimal player (grid games).
 const _COMPARABLE = { "derived:rhae": "rhae", "derived:lrhae_uncapped": "lrhae_uncapped",
-                      "derived:roae": "rhae", "derived:lroae": "lrhae_uncapped",
-                      "derived:mean_relative_actions": "mean_relative_actions" };
+                      "derived:roae": "rhae", "derived:lroae": "lrhae_uncapped" };
 // Where every experiment still has data: the end of each experiment's longest unfinished run, the
 // earliest of those. A run that won the game cannot progress further, so it limits nothing; when
 // every run won, nothing is cut (Infinity) and comparable equals all.
@@ -885,20 +799,60 @@ function comparableSpec(spec, group, mask) {
   return { ...spec, get: (m) => byRun.get(m), horizons };
 }
 
-// gamma on a logit scale: log resolution near 1 and near 0, with the slider ends exactly 1 and 0.
-const _GAMMA_LOGIT = 6, _GAMMA_STEPS = 1000;
-const gammaOf = (p) => (p <= 0 ? 1 : p >= _GAMMA_STEPS ? 0 : 1 / (1 + Math.pow(10, (2 * p / _GAMMA_STEPS - 1) * _GAMMA_LOGIT)));
-const gammaSlider = (g) => (g >= 1 ? 0 : g <= 0 ? _GAMMA_STEPS : Math.round((1 - Math.log10(g / (1 - g)) / _GAMMA_LOGIT) * _GAMMA_STEPS / 2));
-const fmtGamma = (g) => (g === 1 || g === 0 ? String(g) : 1 - g < 0.01 ? `1 - ${(1 - g).toPrecision(2)}` : g < 0.01 ? g.toPrecision(2) : g.toFixed(3));
-function gammaControl(redraw) {
-  const label = h("span", "gammaval");
-  const show = (g) => { label.textContent = `gamma = ${fmtGamma(g)}` + (g < 1 && g > 0 ? ` (horizon ~ ${fmt(Math.round(1 / (1 - g)))})` : ""); };
-  const sl = h("input"); sl.type = "range"; sl.min = "0"; sl.max = String(_GAMMA_STEPS); sl.step = "1";
-  sl.value = String(gammaSlider(_graph.gamma)); sl.title = "discount per unit of x: 1 (left) to 0 (right)";
-  sl.oninput = () => show(gammaOf(Number(sl.value)));   // a redraw rebuilds the slider: only on release
-  sl.onchange = () => { _graph.gamma = gammaOf(Number(sl.value)); redraw(); };
-  show(_graph.gamma);
-  return h("label", "widthctl gammactl", sl, label);
+// HA Ratio (OA Ratio against an optimal player, inverse actions without a reference player): per
+// completed level, the reference's actions over the run's (a reference of 1 action without a
+// player), geometric mean over the run's levels. With "comparable", only the
+// levels every shown experiment completed in some run count. A run with no progress points is one
+// level, completed when its success rate is 1.
+function levelActions(m) {   // level -> [run actions, reference actions]
+  const out = new Map(), prog = m.progress;
+  if (!prog || !(prog.points || []).length) {
+    if (m.success_rate === 1 && m.env_moves > 0) out.set(1, [m.env_moves, 1]);
+    return out;
+  }
+  const ref = prog.reference || [];
+  let best = 0, prev = 0;
+  for (const q of [...prog.points].sort((a, b) => a.env_actions - b.env_actions)) {
+    if (q.env_actions == null) return new Map();
+    while (best < q.value) {
+      best += 1;
+      const r = !ref.length ? 1 : ref[best - 1] ? ref[best - 1][0] - (best > 1 ? ref[best - 2][0] : 0) : null;
+      if (r > 0) out.set(best, [Math.max(1, q.env_actions - prev), r]);
+      prev = q.env_actions;
+    }
+  }
+  return out;
+}
+function runRatio(lv, keep = () => true) {
+  const ls = [...lv.keys()].filter(keep);
+  return ls.length ? Math.exp(ls.reduce((a, l) => a + Math.log(lv.get(l)[1] / lv.get(l)[0]), 0) / ls.length) : null;
+}
+function ratioSpec(spec, group, mask, comparable) {
+  const runsOf = (exp, task) => {
+    const runs = (group.byExp.get(exp) && group.byExp.get(exp).get(task)) || [];
+    return mask ? runs.filter(isValidRun) : runs;
+  };
+  const levels = new Map(), taskOf = new Map(), common = new Map();
+  let shared = 0, total = 0;
+  for (const task of group.tasks) {
+    const sets = group.experiments.map((exp) => {
+      const solved = new Set();
+      for (const m of runsOf(exp, task)) {
+        levels.set(m, levelActions(m)); taskOf.set(m, task);
+        for (const l of levels.get(m).keys()) solved.add(l);
+      }
+      return solved;
+    });
+    const c = new Set([...sets[0]].filter((l) => sets.every((set) => set.has(l))));
+    common.set(task, c);
+    const ref = (group.experiments.flatMap((exp) => runsOf(exp, task)).find((m) => ((m.progress || {}).reference || []).length) || {}).progress;
+    shared += c.size; total += ref ? ref.reference.length : Math.max(1, ...sets.map((set) => set.size));
+  }
+  const get = (m) => levels.has(m) ? runRatio(levels.get(m), (l) => !comparable || common.get(taskOf.get(m)).has(l)) : null;
+  const note = comparable
+    ? `on ${shared}/${total} levels: those every shown experiment completed in some run (showing or hiding an experiment changes them)`
+    : "on every level each run completed";
+  return { ...spec, get, note };
 }
 
 // Drag across a chart to show only that x range; a double-click shows the whole run again.
@@ -1051,8 +1005,11 @@ function segBtns(label, options, current, onPick) {
   return seg;
 }
 function controlBar(redraw) {
+  const errs = ["none", "std", "geo. std", "range"];
   const agg = segBtns("aggregate:", Object.keys(AGGREGATORS), _graph.agg, (n) => { _graph.agg = n; redraw(); });
-  const err = segBtns("error bars:", ["none", "std", "range"], _graph.err, (n) => { _graph.err = n; redraw(); });
+  const err = segBtns("error bars:", errs, _graph.err, (n) => { _graph.err = n; redraw(); });
+  const aggGames = segBtns("aggregate:", Object.keys(AGGREGATORS), _graph.aggGames, (n) => { _graph.aggGames = n; redraw(); });
+  const errGames = segBtns("error bars:", errs, _graph.errGames, (n) => { _graph.errGames = n; redraw(); });
   const cb = h("input"); cb.type = "checkbox"; cb.id = "mask-crashed"; cb.checked = _graph.mask;
   cb.onchange = () => { _graph.mask = cb.checked; redraw(); };
   const mask = h("label", "maskctl"); mask.htmlFor = "mask-crashed";
@@ -1062,7 +1019,9 @@ function controlBar(redraw) {
   sl.value = String(_graph.barScale); sl.title = "bar width";
   sl.oninput = () => { _graph.barScale = Number(sl.value); redraw(); };
   const width = h("label", "widthctl", h("span", "muted", "bar width"), sl);
-  return h("div", "controlbar", agg, err, mask, width);
+  return h("div", null,
+    h("div", "controlbar", h("span", "aggscope", "across seeds"), agg, err, mask, width),
+    h("div", "controlbar", h("span", "aggscope", "across games"), aggGames, errGames));
 }
 function metricControls(specs, redraw) {
   const panel = h("div", "controls", h("div", "h", "Metrics"));
@@ -1151,38 +1110,22 @@ async function graphsView(games, onlyExp, scope) {
         }
         card.append(body);
         if (hasRef) card.append(h("div", "muted curve-note", "dashed: reference player (ARC: the human baseline; grid games: optimal solutions)"));
-      } else if (spec.levels) {
-        for (const task of g2.tasks) {
-          const chart = relativeLevelsChart(task, g2, expColor, _graph.agg, _graph.err, _graph.mask);
-          if (!chart) continue;
-          if (g2.tasks.length > 1) scroll.append(h("div", "muted", shortTask(task)));
-          scroll.append(chart);
-        }
-        card.append(body);
-        card.append(h("div", "muted curve-note", "agent / reference player actions on each level (1 = as many, dashed; lower is better); a level aggregates the runs that completed it (hover a point for how many)"));
-      } else if (spec.auc) {
-        const area = areaSpec(spec, g2, _graph.mask, _graph.curveX, _graph.gamma);
-        card.append(h("div", "zoomrow",
-          segBtns("x:", Object.keys(CURVE_X), _graph.curveX, (n) => { _graph.curveX = n; redraw(); }),
-          gammaControl(redraw)));
-        scroll.append(groupedBarChart(area, g2, expColor, _graph.agg, _graph.err, _graph.mask));
-        const upTo = [...area.horizons].map(([t, x]) => `${shortTask(t)} ${CURVE_X[_graph.curveX].fmt(Math.round(x))}`).join(", ");
-        card.append(body, h("div", "muted curve-note",
-          `sum of gamma^x * ${spec.label.replace(/^Area under /, "")} up to where the shortest curve ends (${upTo})` +
-          (_graph.curveX === "env actions" ? "; dashed: reference player" : "")));
       } else if (spec.categorical) {
         const { chart, cats } = statusChart(g2, expColor);
         scroll.append(chart);
         card.append(body, legend(cats.map((c) => ({ label: c, color: statusColor(c) }))));
       } else {
         let shown = spec;
-        if (_COMPARABLE[spec.key]) {
+        if (_COMPARABLE[spec.key] || spec.ratio) {
           card.append(h("div", "zoomrow", segBtns("levels:", ["all", "comparable"], _graph.comparable ? "comparable" : "all",
             (n) => { _graph.comparable = n === "comparable"; redraw(); })));
-          if (_graph.comparable) shown = comparableSpec(spec, g2, _graph.mask);
+          if (spec.ratio) shown = ratioSpec(spec, g2, _graph.mask, _graph.comparable);
+          else if (_graph.comparable) shown = comparableSpec(spec, g2, _graph.mask);
         }
-        scroll.append(groupedBarChart(shown, g2, expColor, _graph.agg, _graph.err, _graph.mask));
+        const bars = groupedBarChart(shown, g2, expColor, _graph.agg, _graph.err, _graph.mask, _graph.aggGames, _graph.errGames);
+        if (bars) scroll.append(bars);
         card.append(body);
+        if (shown.note) card.append(h("div", "muted curve-note", shown.note));
         if (shown.horizons) {
           const cut = [...shown.horizons].filter(([, x]) => Number.isFinite(x));
           const upTo = cut.map(([t, x]) => `${shortTask(t)} ${fmt(Math.round(x))}`).join(", ");
@@ -1191,6 +1134,8 @@ async function graphsView(games, onlyExp, scope) {
             : "every run won its game: nothing is cut"));
         }
       }
+      if (!scroll.children.length)   // an empty chart keeps its place, with a word on why
+        scroll.append(h("div", "nodata", "no data", spec.curve ? h("div", "muted", `no shown run recorded its progress against ${_graph.curveX}`) : ""));
       charts.append(card);
       (scrolled.get(spec.key) || []).forEach(([top, left], i) => {
         const el = card.querySelector([".chartlegend", ".chartscroll"][i]);

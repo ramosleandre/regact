@@ -140,7 +140,7 @@ class BabaIsYouProblem(GridGameProblem):
     actions = (1, 2, 3, 4, 5)
     # The reference is a solution checked on the real game, not a proven optimum: the scores
     # keep ARC's names (relative to a human-made solution), not ROAE/LROAE.
-    main_metrics = ("rhae", "lrhae_uncapped", "mean_relative_actions")
+    main_metrics = ("rhae", "lrhae_uncapped")
     frame_note = (
         "each cell is the list of what is on that tile: objects by name and the way they face "
         '(e.g. "baba:right", "wall:down"), word blocks in capital letters (e.g. "BABA", "IS", '
