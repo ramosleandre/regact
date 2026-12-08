@@ -925,6 +925,22 @@ function ratioSpec(spec, group, mask, comparable) {
 // across seeds of the runs that completed that level (large, numbered by level). A run's or the
 // aggregate's last point is hollow when it stopped before the game's last level. `lastOnly`: each
 // run's last level only, aggregated across seeds (its level is the aggregate of the levels reached).
+// The convex hull of points (monotone chain) as a closed SVG subpath, always in the same turning
+// direction, so overlapping hulls in one path fill once.
+function hullPath(points) {
+  const ps = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const half = (list) => {
+    const out = [];
+    for (const q of list) {
+      while (out.length >= 2 && cross(out[out.length - 2], out[out.length - 1], q) <= 0) out.pop();
+      out.push(q);
+    }
+    return out.slice(0, -1);
+  };
+  const hull = [...half(ps), ...half([...ps].reverse())];
+  return hull.length ? `M${hull.map((q) => q.join(",")).join("L")}Z` : "";
+}
 function planeChart(task, group, expColor, aggName, errMethod, mask, xName, yName, lastOnly) {
   const X = CURVE_X[xName], Y = CURVE_X[yName], agg = AGGREGATORS[aggName];
   const series = [];
@@ -992,13 +1008,21 @@ function planeChart(task, group, expColor, aggName, errMethod, mask, xName, yNam
   for (const { exp, pts } of means) {
     const color = expColor(exp);
     s.append(svg("path", { d: path(pts), fill: "none", stroke: color, "stroke-width": 2.5 }));
-    pts.forEach((q, i) => {   // error bars across seeds, in x and in y, under the point
-      const cap = 4;
-      if (q.ex) s.append(svg("path", { class: "planeerr", stroke: color, fill: "none", "stroke-width": 1.5, opacity: 0.8,
-        d: `M${xOf(Math.max(0, q.ex.lo))},${yOf(q.y)} H${xOf(q.ex.hi)} M${xOf(Math.max(0, q.ex.lo))},${yOf(q.y) - cap} v${2 * cap} M${xOf(q.ex.hi)},${yOf(q.y) - cap} v${2 * cap}` }));
-      if (q.ey) s.append(svg("path", { class: "planeerr", stroke: color, fill: "none", "stroke-width": 1.5, opacity: 0.8,
-        d: `M${xOf(q.x)},${yOf(Math.max(0, q.ey.lo))} V${yOf(q.ey.hi)} M${xOf(q.x) - cap},${yOf(Math.max(0, q.ey.lo))} h${2 * cap} M${xOf(q.x) - cap},${yOf(q.ey.hi)} h${2 * cap}` }));
+    // The spread across seeds: a shaded rectangle per point (x and y error bars as its sides), and
+    // between consecutive points the hull of their two rectangles. One path, filled once (nonzero).
+    const box = (q) => (q.ex || q.ey) && (() => {
+      const x0 = xOf(Math.max(0, q.ex ? q.ex.lo : q.x)), x1 = xOf(q.ex ? q.ex.hi : q.x);
+      const y0 = yOf(Math.max(0, q.ey ? q.ey.lo : q.y)), y1 = yOf(q.ey ? q.ey.hi : q.y);
+      return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    })();
+    const boxes = pts.map(box);
+    let d = "";
+    boxes.forEach((b, i) => {
+      if (!b) return;
+      d += hullPath(b);
+      if (boxes[i + 1]) d += hullPath([...b, ...boxes[i + 1]]);
     });
+    if (d) s.append(svg("path", { class: "curve-band", d, fill: color, "fill-rule": "nonzero" }));
     pts.forEach((q, i) => {
       s.append(dot(q, 7, color, i === pts.length - 1,
         `${exp}\nlevel ${q.level} (${aggName} of ${q.n} run${q.n > 1 ? "s" : ""}): ${X.fmt(q.x)} ${xName}, ${Y.fmt(q.y)} ${yName}`));
@@ -1294,8 +1318,8 @@ async function graphsView(games, onlyExp, scope) {
         if (chart) scroll.append(chart);
         card.append(body, h("div", "muted curve-note",
           _graph.planeLast
-            ? "large (numbered by the levels reached): the aggregate across seeds of each run's last level, with its error bars in x and y; small (per-run state in the legend): each run; hollow: the game was not finished"
-            : "large (numbered by level): the aggregate across seeds over the runs that completed the level, with its error bars in x and y; small (per-run state in the legend): each run's level completions; hollow: the last level reached when the game was not finished"));
+            ? "large (numbered by the levels reached): the aggregate across seeds of each run's last level; shaded: its spread across seeds (error bars in x and y); small (per-run state in the legend): each run; hollow: the game was not finished"
+            : "large (numbered by level): the aggregate across seeds over the runs that completed the level; shaded: its spread across seeds (error bars in x and y), joined from level to level; small (per-run state in the legend): each run's level completions; hollow: the last level reached when the game was not finished"));
       } else if (spec.categorical) {
         const { chart, cats } = statusChart(g2, expColor);
         scroll.append(chart);
