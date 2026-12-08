@@ -925,7 +925,7 @@ function ratioSpec(spec, group, mask, comparable) {
 // across seeds of the runs that completed that level (large, numbered by level). A run's or the
 // aggregate's last point is hollow when it stopped before the game's last level. `lastOnly`: each
 // run's last level only, aggregated across seeds (its level is the aggregate of the levels reached).
-function planeChart(task, group, expColor, aggName, mask, xName, yName, lastOnly) {
+function planeChart(task, group, expColor, aggName, errMethod, mask, xName, yName, lastOnly) {
   const X = CURVE_X[xName], Y = CURVE_X[yName], agg = AGGREGATORS[aggName];
   const series = [];
   let levels = 0;
@@ -945,16 +945,19 @@ function planeChart(task, group, expColor, aggName, mask, xName, yName, lastOnly
   const means = series.map(({ exp, runs }) => {
     if (lastOnly) {
       const ends = runs.map((r) => r[0]);
-      return { exp, pts: [{ x: agg(ends.map((q) => q.x)), y: agg(ends.map((q) => q.y)), level: agg(ends.map((q) => q.level)), n: ends.length }] };
+      return { exp, pts: [{ x: agg(ends.map((q) => q.x)), y: agg(ends.map((q) => q.y)), level: agg(ends.map((q) => q.level)), n: ends.length,
+        ex: interval(ends.map((q) => q.x), errMethod), ey: interval(ends.map((q) => q.y), errMethod) }] };
     }
     const out = [];
     for (let level = 1; level <= top; level++) {
       const at = runs.map((r) => r.find((q) => q.level >= level)).filter(Boolean);
-      if (at.length) out.push({ x: agg(at.map((q) => q.x)), y: agg(at.map((q) => q.y)), level, n: at.length });
+      if (at.length) out.push({ x: agg(at.map((q) => q.x)), y: agg(at.map((q) => q.y)), level, n: at.length,
+        ex: interval(at.map((q) => q.x), errMethod), ey: interval(at.map((q) => q.y), errMethod) });
     }
     return { exp, pts: out };
   });
-  const all = series.flatMap((sr) => sr.runs.flat()).concat(means.flatMap((m) => m.pts));
+  const all = series.flatMap((sr) => (_graph.perRun.has(sr.exp) ? sr.runs.flat() : []))
+    .concat(means.flatMap((m) => m.pts.flatMap((q) => [q, { x: q.ex ? q.ex.hi : q.x, y: q.ey ? q.ey.hi : q.y }])));
   const xMax = Math.max(1e-9, ...all.map((q) => q.x)) * 1.05, yMax = Math.max(1e-9, ...all.map((q) => q.y)) * 1.05;
   const room = (typeof window !== "undefined" && window.innerWidth) || 0;
   const padL = 64, padR = 16, padT = 10, padB = 36, W = Math.max(620, Math.min(1400, room - 500)), H = W > 900 ? 460 : 360;
@@ -975,6 +978,7 @@ function planeChart(task, group, expColor, aggName, mask, xName, yName, lastOnly
     return c;
   };
   for (const { exp, runs } of series) {
+    if (!_graph.perRun.has(exp)) continue;   // a run's own points: the legend's per-run state
     const color = expColor(exp);
     for (const run of runs) {
       s.append(svg("path", { d: path(run), fill: "none", stroke: color, "stroke-width": 1, opacity: 0.35 }));
@@ -988,6 +992,13 @@ function planeChart(task, group, expColor, aggName, mask, xName, yName, lastOnly
   for (const { exp, pts } of means) {
     const color = expColor(exp);
     s.append(svg("path", { d: path(pts), fill: "none", stroke: color, "stroke-width": 2.5 }));
+    pts.forEach((q, i) => {   // error bars across seeds, in x and in y, under the point
+      const cap = 4;
+      if (q.ex) s.append(svg("path", { class: "planeerr", stroke: color, fill: "none", "stroke-width": 1.5, opacity: 0.8,
+        d: `M${xOf(Math.max(0, q.ex.lo))},${yOf(q.y)} H${xOf(q.ex.hi)} M${xOf(Math.max(0, q.ex.lo))},${yOf(q.y) - cap} v${2 * cap} M${xOf(q.ex.hi)},${yOf(q.y) - cap} v${2 * cap}` }));
+      if (q.ey) s.append(svg("path", { class: "planeerr", stroke: color, fill: "none", "stroke-width": 1.5, opacity: 0.8,
+        d: `M${xOf(q.x)},${yOf(Math.max(0, q.ey.lo))} V${yOf(q.ey.hi)} M${xOf(q.x) - cap},${yOf(Math.max(0, q.ey.lo))} h${2 * cap} M${xOf(q.x) - cap},${yOf(q.ey.hi)} h${2 * cap}` }));
+    });
     pts.forEach((q, i) => {
       s.append(dot(q, 7, color, i === pts.length - 1,
         `${exp}\nlevel ${q.level} (${aggName} of ${q.n} run${q.n > 1 ? "s" : ""}): ${X.fmt(q.x)} ${xName}, ${Y.fmt(q.y)} ${yName}`));
@@ -1279,12 +1290,12 @@ async function graphsView(games, onlyExp, scope) {
         card.lastChild.append(last);
         if (g2.tasks.length > 1)
           card.append(h("div", "zoomrow", segBtns("game:", g2.tasks, task, (n) => { _graph.planeTask = n; redraw(); })));
-        const chart = task != null && planeChart(task, g2, expColor, _graph.agg, _graph.mask, _graph.planeX, _graph.planeY, _graph.planeLast);
+        const chart = task != null && planeChart(task, g2, expColor, _graph.agg, _graph.err, _graph.mask, _graph.planeX, _graph.planeY, _graph.planeLast);
         if (chart) scroll.append(chart);
         card.append(body, h("div", "muted curve-note",
           _graph.planeLast
-            ? "small: each run's last level completed; large (numbered by the levels reached): their aggregate across seeds; hollow: the game was not finished"
-            : "small: each run's level completions; large (numbered by level): their aggregate across seeds over the runs that completed the level; hollow: the last level reached when the game was not finished"));
+            ? "large (numbered by the levels reached): the aggregate across seeds of each run's last level, with its error bars in x and y; small (per-run state in the legend): each run; hollow: the game was not finished"
+            : "large (numbered by level): the aggregate across seeds over the runs that completed the level, with its error bars in x and y; small (per-run state in the legend): each run's level completions; hollow: the last level reached when the game was not finished"));
       } else if (spec.categorical) {
         const { chart, cats } = statusChart(g2, expColor);
         scroll.append(chart);
