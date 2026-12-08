@@ -3,7 +3,11 @@
 Output tokens include thinking. The totals come from the run's ``agent_usage``; what was spent
 by a given tool call needs the responses one by one, which a run keeps only in its Claude Code
 conversation (logs/claude_projects), its Codex rollouts (logs/codex_rollouts) or its alan
-transcript (one usage per completion).
+transcript (one usage per completion). Without them, the output tokens by each call are rebuilt from
+the exact total (method validated by Magos on 146 runs with exact logs: mean error of the cumulative
+curve 5.7 % of the total): each call weighs its visible tokens (text since the previous call and
+its input, at CHARS_PER_TOKEN) plus an equal share of the rest (mostly thinking). The API cost by
+each call stays exact-only.
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ LONG_PROMPT_PRICES: dict[str, tuple[int, tuple[float, float, float]]] = {
 CACHE_WRITE_5M = 1.25
 CACHE_WRITE_1H = 2.0
 _PER_TOKEN = 1e-6
+CHARS_PER_TOKEN = 3.5
 _PROMPT_KEYS = ("input", "cache_read", "cache_write", "cache_write_5m", "cache_write_1h")
 
 
@@ -73,11 +78,35 @@ def run_spend(task: Path, game: GameView) -> dict[str, Any]:
     if not models:
         return {"output_tokens": None, "api_cost": None, "by_call": None}
     costs = [cost(model, counts) for model, counts in models.items()]
+    output = sum(int(counts.get("output", 0)) for counts in models.values())
     return {
-        "output_tokens": sum(int(counts.get("output", 0)) for counts in models.values()),
+        "output_tokens": output,
         "api_cost": None if None in costs else sum(c for c in costs if c is not None),
-        "by_call": None,
+        "by_call": _rebuilt_by_call(game, output),
     }
+
+
+def _rebuilt_by_call(game: GameView, total: int) -> list[list[Any]] | None:
+    visible: list[float] = []  # visible tokens of each tool call
+    text = 0
+    for turn in game.turns:
+        for item in turn.items:
+            if item.kind == "text":
+                text += len(item.text or "")
+            elif item.kind == "tool" and item.tool is not None and not item.tool.synthetic:
+                visible.append((text + len(json.dumps(item.tool.input or {}))) / CHARS_PER_TOKEN)
+                text = 0
+    if not visible or total <= 0:
+        return None
+    rest = max(total - sum(visible), 0) / len(visible)
+    weights = [v + rest for v in visible]
+    scale = total / sum(weights)
+    by_call: list[list[Any]] = [[0, None]]
+    spent = 0.0
+    for weight in weights:
+        spent += weight * scale
+        by_call.append([round(spent), None])
+    return by_call
 
 
 # Agents whose transcript carries one usage per completion; Claude Code's carries one per session.

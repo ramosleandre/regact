@@ -87,4 +87,19 @@ def test_a_claude_session_total_is_not_read_as_one_response(tmp_path: Path) -> N
     task = _run(tmp_path, transcript, {"agent_usage": usage})
     (task / "config.json").write_text(json.dumps({"agent": {"name": "claude"}}))
     run = spend.run_spend(task, load_game(str(tmp_path / "exp"), "g"))
-    assert run["output_tokens"] == 9 and run["by_call"] is None
+    assert run["output_tokens"] == 9 and run["by_call"] == [[0, None], [4, None], [9, None]]
+
+
+def test_without_per_response_logs_the_total_is_spread_over_the_calls(tmp_path: Path) -> None:
+    long_input = {"command": "x" * 685}  # 700 chars as JSON: 200 visible tokens
+    transcript = [
+        {"type": "ToolCall", "id": "a", "name": "Bash", "input": long_input},
+        {"type": "ToolCall", "id": "b", "name": "Bash", "input": {}},  # 2 chars
+    ]
+    usage = {"models": {"claude-sonnet-5-5": {"output": 1000}}}
+    task = _run(tmp_path, transcript, {"agent_usage": usage})
+    run = spend.run_spend(task, load_game(str(tmp_path / "exp"), "g"))
+    assert len(json.dumps(long_input)) == 700
+    rest = (1000 - 200 - 2 / 3.5) / 2  # the rest, mostly thinking, split evenly
+    assert run["by_call"] == [[0, None], [round(200 + rest), None], [1000, None]]
+    assert run["api_cost"] == pytest.approx(0.01)  # the total stays exact

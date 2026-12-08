@@ -298,6 +298,7 @@ function currentSettings() {
   return {
     version: 1, agg: _graph.agg, err: _graph.err, aggGames: _graph.aggGames, errGames: _graph.errGames, mask: _graph.mask, barScale: _graph.barScale,
     order: _graph.order, colors: _graph.colors, curveX: _graph.curveX, curveY: _graph.curveY, lineStyles: _graph.lineStyles,
+    planeX: _graph.planeX, planeY: _graph.planeY, planeTask: _graph.planeTask, planeLast: _graph.planeLast,
     comparable: _graph.comparable,
     hidden: [..._graph.hidden], active: [..._graph.active], known: _graph.known,
     perRun: [..._graph.perRun], muted: [..._graph.muted],
@@ -335,6 +336,7 @@ const _graph = {
   known: [],   // metric keys offered when the selection was saved; a Main one added since is shown
   // A chart legend entry cycles: drawn -> not drawn (muted) -> drawn with each run (perRun) -> drawn.
   muted: new Set(), perRun: new Set(),
+  planeX: "tool calls", planeY: "env actions", planeTask: null, planeLast: true,   // the two-axes level chart (persisted)
   zoom: {},   // x measure -> [from, to] shown by the progress charts (not saved: drag to set)
   lineStyles: {},   // experiment -> a LINE_STYLES key for its progress curves (persisted)
   comparable: false,   // efficiency scores cut where the shortest experiment ends (persisted)
@@ -353,6 +355,10 @@ function applySettings(s, specs) {
   _graph.barScale = typeof s.barScale === "number" ? s.barScale : 1;
   _graph.curveX = CURVE_X[s.curveX] ? s.curveX : "env actions";
   _graph.curveY = typeof s.curveY === "string" ? s.curveY : null;
+  _graph.planeX = CURVE_X[s.planeX] ? s.planeX : "tool calls";
+  _graph.planeY = CURVE_X[s.planeY] ? s.planeY : "env actions";
+  _graph.planeTask = typeof s.planeTask === "string" ? s.planeTask : null;
+  _graph.planeLast = s.planeLast !== false;
   _graph.order = Array.isArray(s.order) ? s.order : [];
   _graph.colors = (s.colors && typeof s.colors === "object") ? s.colors : {};
   _graph.lineStyles = (s.lineStyles && typeof s.lineStyles === "object") ? s.lineStyles : {};
@@ -444,6 +450,7 @@ function metricSpecs(games) {
   // The problem's progress (ARC: levels completed) as a curve over what each run spent.
   const prog = games.map((g) => g.metrics.progress).find((p) => p && p.label);
   if (prog) specs.push({ key: "progress", label: prog.label + " over the run", curve: true, def: true });
+  if (prog) specs.push({ key: "level_plane", label: prog.label + " on two axes", plane: true, def: true });
   // Action efficiency per completed level (see ratioSpec): against the reference player when the
   // problem has one, else inverse actions for problems without progress (MiniGrid).
   const withRef = games.some((g) => ((g.metrics.progress || {}).reference || []).length);
@@ -855,6 +862,82 @@ function ratioSpec(spec, group, mask, comparable) {
   return { ...spec, get, note };
 }
 
+// One game, two measures of what was spent (default tool calls and env actions): per run, a point
+// where each level was completed (small, joined by a thin line), and per experiment the aggregate
+// across seeds of the runs that completed that level (large, numbered by level). A run's or the
+// aggregate's last point is hollow when it stopped before the game's last level. `lastOnly`: each
+// run's last level only, aggregated across seeds (its level is the aggregate of the levels reached).
+function planeChart(task, group, expColor, aggName, mask, xName, yName, lastOnly) {
+  const X = CURVE_X[xName], Y = CURVE_X[yName], agg = AGGREGATORS[aggName];
+  const series = [];
+  let levels = 0;
+  for (const exp of group.experiments) {
+    const runs = [];
+    for (const m of (group.byExp.get(exp) && group.byExp.get(exp).get(task)) || []) {
+      if (!m.progress || (mask && !isValidRun(m))) continue;
+      levels = Math.max(levels, (m.progress.reference || []).length);
+      const pts = [...(m.progress.points || [])].sort((a, b) => a.value - b.value)
+        .map((q) => ({ x: q[X.point], y: q[Y.point], level: q.value }));
+      if (pts.length && !pts.some((q) => q.x == null || q.y == null)) runs.push(lastOnly ? pts.slice(-1) : pts);
+    }
+    if (runs.length) series.push({ exp, runs });
+  }
+  if (!series.length) return null;
+  const top = levels || Math.max(...series.flatMap((sr) => sr.runs.map((r) => r[r.length - 1].level)));
+  const means = series.map(({ exp, runs }) => {
+    if (lastOnly) {
+      const ends = runs.map((r) => r[0]);
+      return { exp, pts: [{ x: agg(ends.map((q) => q.x)), y: agg(ends.map((q) => q.y)), level: agg(ends.map((q) => q.level)), n: ends.length }] };
+    }
+    const out = [];
+    for (let level = 1; level <= top; level++) {
+      const at = runs.map((r) => r.find((q) => q.level >= level)).filter(Boolean);
+      if (at.length) out.push({ x: agg(at.map((q) => q.x)), y: agg(at.map((q) => q.y)), level, n: at.length });
+    }
+    return { exp, pts: out };
+  });
+  const all = series.flatMap((sr) => sr.runs.flat()).concat(means.flatMap((m) => m.pts));
+  const xMax = Math.max(1e-9, ...all.map((q) => q.x)) * 1.05, yMax = Math.max(1e-9, ...all.map((q) => q.y)) * 1.05;
+  const room = (typeof window !== "undefined" && window.innerWidth) || 0;
+  const padL = 64, padR = 16, padT = 10, padB = 36, W = Math.max(620, Math.min(1400, room - 500)), H = W > 900 ? 460 : 360;
+  const xOf = (x) => padL + (W - padL - padR) * (x / xMax), yOf = (y) => padT + (H - padT - padB) * (1 - y / yMax);
+  const s = svg("svg", { class: "chart", width: W, height: H, viewBox: `0 0 ${W} ${H}` });
+  for (const f of [0, 0.25, 0.5, 0.75, 1]) {
+    s.append(svg("line", { class: "gridline", x1: padL, y1: yOf(yMax * f), x2: W - padR, y2: yOf(yMax * f) }));
+    s.append(svg("text", { class: "ylab", x: padL - 6, y: yOf(yMax * f) + 3, "text-anchor": "end" }, txt(Y.fmt(yMax * f))));
+    s.append(svg("text", { class: "xlab", x: xOf(xMax * f), y: H - padB + 16, "text-anchor": "middle" }, txt(X.fmt(xMax * f))));
+  }
+  s.append(svg("text", { class: "xlab", x: (padL + W - padR) / 2, y: H - 4, "text-anchor": "middle" }, txt(xName)));
+  s.append(svg("text", { class: "ylab", x: 12, y: (padT + H - padB) / 2, "text-anchor": "middle", transform: `rotate(-90 12 ${(padT + H - padB) / 2})` }, txt(yName)));
+  const path = (pts) => pts.map((q, i) => `${i ? "L" : "M"}${xOf(q.x)},${yOf(q.y)}`).join(" ");
+  const dot = (q, r, color, last, tip) => {
+    const c = svg("circle", { cx: xOf(q.x), cy: yOf(q.y), r, fill: last && q.level < top ? "none" : color, stroke: color, "stroke-width": last && q.level < top ? 2 : 1 });
+    c.append(svg("title", {}, txt(tip)));
+    return c;
+  };
+  for (const { exp, runs } of series) {
+    const color = expColor(exp);
+    for (const run of runs) {
+      s.append(svg("path", { d: path(run), fill: "none", stroke: color, "stroke-width": 1, opacity: 0.35 }));
+      run.forEach((q, i) => {
+        const c = dot(q, 3, color, i === run.length - 1, `${exp}\nlevel ${q.level}: ${X.fmt(q.x)} ${xName}, ${Y.fmt(q.y)} ${yName}`);
+        c.setAttribute("opacity", "0.6");
+        s.append(c);
+      });
+    }
+  }
+  for (const { exp, pts } of means) {
+    const color = expColor(exp);
+    s.append(svg("path", { d: path(pts), fill: "none", stroke: color, "stroke-width": 2.5 }));
+    pts.forEach((q, i) => {
+      s.append(dot(q, 7, color, i === pts.length - 1,
+        `${exp}\nlevel ${q.level} (${aggName} of ${q.n} run${q.n > 1 ? "s" : ""}): ${X.fmt(q.x)} ${xName}, ${Y.fmt(q.y)} ${yName}`));
+      s.append(svg("text", { class: "xlab", x: xOf(q.x), y: yOf(q.y) - 10, "text-anchor": "middle" }, txt(Number.isInteger(q.level) ? String(q.level) : q.level.toFixed(1))));
+    });
+  }
+  return s;
+}
+
 // Drag across a chart to show only that x range; a double-click shows the whole run again.
 function zoomByDrag(s, W, padL, padR, top, bottom, toX, onZoom) {
   let from = null, band = null;
@@ -1110,6 +1193,23 @@ async function graphsView(games, onlyExp, scope) {
         }
         card.append(body);
         if (hasRef) card.append(h("div", "muted curve-note", "dashed: reference player (ARC: the human baseline; grid games: optimal solutions)"));
+      } else if (spec.plane) {
+        const task = g2.tasks.includes(_graph.planeTask) ? _graph.planeTask : g2.tasks[0];
+        card.append(h("div", "zoomrow",
+          segBtns("x:", Object.keys(CURVE_X), _graph.planeX, (n) => { _graph.planeX = n; redraw(); }),
+          segBtns("y:", Object.keys(CURVE_X), _graph.planeY, (n) => { _graph.planeY = n; redraw(); })));
+        const cb = h("input"); cb.type = "checkbox"; cb.id = "plane-last"; cb.checked = _graph.planeLast;
+        cb.onchange = () => { _graph.planeLast = cb.checked; redraw(); };
+        const last = h("label", "maskctl"); last.htmlFor = "plane-last"; last.append(cb, " only last level");
+        card.lastChild.append(last);
+        if (g2.tasks.length > 1)
+          card.append(h("div", "zoomrow", segBtns("game:", g2.tasks, task, (n) => { _graph.planeTask = n; redraw(); })));
+        const chart = task != null && planeChart(task, g2, expColor, _graph.agg, _graph.mask, _graph.planeX, _graph.planeY, _graph.planeLast);
+        if (chart) scroll.append(chart);
+        card.append(body, h("div", "muted curve-note",
+          _graph.planeLast
+            ? "small: each run's last level completed; large (numbered by the levels reached): their aggregate across seeds; hollow: the game was not finished"
+            : "small: each run's level completions; large (numbered by level): their aggregate across seeds over the runs that completed the level; hollow: the last level reached when the game was not finished"));
       } else if (spec.categorical) {
         const { chart, cats } = statusChart(g2, expColor);
         scroll.append(chart);
