@@ -516,6 +516,22 @@ function appendTaskThumbs(s, tasks, centerXOf, yTop, size) {
   });
 }
 
+// Axis ticks at round values: a step of 1, 2, 2.5 or 5 times a power of ten (time: whole seconds,
+// minutes or hours) giving about `n` intervals over [lo, hi].
+const _TIME_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400];
+function tickStep(range, n = 4, time = false) {
+  const raw = range / n;
+  if (!(raw > 0)) return 1;
+  if (time) return _TIME_STEPS.find((t) => t >= raw) || Math.ceil(raw / 86400) * 86400;
+  const p = Math.pow(10, Math.floor(Math.log10(raw)));
+  return [1, 2, 2.5, 5, 10].map((m) => m * p).find((t) => t >= raw * (1 - 1e-9));
+}
+function ticks(lo, hi, n = 4, time = false) {
+  const step = tickStep(hi - lo, n, time), out = [];
+  for (let k = Math.ceil(lo / step - 1e-9); k * step <= hi + 1e-9 * step; k++) out.push(+(k * step).toPrecision(12));
+  return out;
+}
+
 // A grouped bar chart: x = task, one bar per experiment = agg over that (exp,task)'s runs. `mask`
 // drops crashed/unfinished runs first; `errMethod` adds error/interval bars (std around the MEAN,
 // or the min-max range) - the interval is independent of which aggregate sets the bar height.
@@ -606,6 +622,8 @@ function groupedBarChart(spec, group, expColor, aggName, errMethod, mask, gamesA
     const eb = colErr(e, _AVG_COL); if (eb) max = Math.max(max, eb.hi);
   }
   max = max || 1;
+  const step = tickStep(max, 4, spec.fmt === dur);
+  max = Math.ceil(max / step - 1e-9) * step;   // the top is a round value
   const { padL, padB, padR, padT, H } = _chartPad(cols);
   const slot = Math.max(2, 20 * _graph.barScale);   // per-experiment bar width (bar-width slider)
   const groupW = experiments.length * slot + 16;    // + a fixed 16px inter-task gap (spacing kept)
@@ -616,11 +634,11 @@ function groupedBarChart(spec, group, expColor, aggName, errMethod, mask, gamesA
   const yThumb = H + _THUMB_GAP;                    // BELOW the angled label band (labels fill padB)
   const Hsvg = yThumb + thumb + 4;                  // extend the canvas for the thumbnail row
   const s = svg("svg", { class: "chart", width: W, height: Hsvg, viewBox: `0 0 ${W} ${Hsvg}` });
-  for (const f of [0, 0.5, 1]) {                 // y gridlines + labels
-    const y = padT + plotH * (1 - f);
+  for (const v of ticks(0, max, 4, spec.fmt === dur)) {   // y gridlines + labels at round values
+    const y = yOf(v);
     s.append(svg("line", { class: "gridline", x1: padL, y1: y, x2: W - padR, y2: y }));
     s.append(svg("text", { class: "ylab", x: padL - 6, y: y + 3, "text-anchor": "end" },
-      txt(spec.fmt ? spec.fmt(max * f) : fmtMetric(max * f))));
+      txt(spec.fmt ? spec.fmt(v) : fmtMetric(v))));
   }
   cols.forEach((col, ci) => {
     const gx = padL + ci * groupW + 8;
@@ -732,8 +750,8 @@ function progressChart(task, group, expColor, aggName, errMethod, mask, xName, o
     s.append(svg("line", { class: "gridline", x1: padL, y1: yOf(v), x2: W - padR, y2: yOf(v) }));
     s.append(svg("text", { class: "ylab", x: padL - 6, y: yOf(v) + 3, "text-anchor": "end" }, txt(String(v))));
   }
-  for (const f of [0, 0.25, 0.5, 0.75, 1])
-    s.append(svg("text", { class: "xlab", x: xOf(x0 + (x1 - x0) * f), y: H - padB + 16, "text-anchor": "middle" }, txt(X.fmt(x0 + (x1 - x0) * f))));
+  for (const x of ticks(x0, x1, 4, X.fmt === dur))
+    s.append(svg("text", { class: "xlab", x: xOf(x), y: H - padB + 16, "text-anchor": "middle" }, txt(X.fmt(x))));
   const steps = (ys, xs = grid) => {   // step-after path through (xs[i], ys[i]); null = no run there
     let d = "", pen = false;
     xs.forEach((x, i) => {
@@ -942,11 +960,12 @@ function planeChart(task, group, expColor, aggName, mask, xName, yName, lastOnly
   const padL = 64, padR = 16, padT = 10, padB = 36, W = Math.max(620, Math.min(1400, room - 500)), H = W > 900 ? 460 : 360;
   const xOf = (x) => padL + (W - padL - padR) * (x / xMax), yOf = (y) => padT + (H - padT - padB) * (1 - y / yMax);
   const s = svg("svg", { class: "chart", width: W, height: H, viewBox: `0 0 ${W} ${H}` });
-  for (const f of [0, 0.25, 0.5, 0.75, 1]) {
-    s.append(svg("line", { class: "gridline", x1: padL, y1: yOf(yMax * f), x2: W - padR, y2: yOf(yMax * f) }));
-    s.append(svg("text", { class: "ylab", x: padL - 6, y: yOf(yMax * f) + 3, "text-anchor": "end" }, txt(Y.fmt(yMax * f))));
-    s.append(svg("text", { class: "xlab", x: xOf(xMax * f), y: H - padB + 16, "text-anchor": "middle" }, txt(X.fmt(xMax * f))));
+  for (const v of ticks(0, yMax, 4, Y.fmt === dur)) {
+    s.append(svg("line", { class: "gridline", x1: padL, y1: yOf(v), x2: W - padR, y2: yOf(v) }));
+    s.append(svg("text", { class: "ylab", x: padL - 6, y: yOf(v) + 3, "text-anchor": "end" }, txt(Y.fmt(v))));
   }
+  for (const v of ticks(0, xMax, 4, X.fmt === dur))
+    s.append(svg("text", { class: "xlab", x: xOf(v), y: H - padB + 16, "text-anchor": "middle" }, txt(X.fmt(v))));
   s.append(svg("text", { class: "xlab", x: (padL + W - padR) / 2, y: H - 4, "text-anchor": "middle" }, txt(xName)));
   s.append(svg("text", { class: "ylab", x: 12, y: (padT + H - padB) / 2, "text-anchor": "middle", transform: `rotate(-90 12 ${(padT + H - padB) / 2})` }, txt(yName)));
   const path = (pts) => pts.map((q, i) => `${i ? "L" : "M"}${xOf(q.x)},${yOf(q.y)}`).join(" ");
