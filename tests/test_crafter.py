@@ -76,7 +76,10 @@ def test_crafter_metrics_per_life_and_on_held_out_worlds():
         "best so far": [(2, 1), (6, 2)],
         "cumulative": [(2, 1), (3, 2)],
     }
-    assert not problem.is_perfect({"success_rate": 1.0})  # one good life is not a solved game
+    assert problem.is_perfect({"success_rate": 1.0}, "crafter_s3")  # the same map every life
+    assert not problem.is_perfect({"success_rate": 0.0}, "crafter_s3")
+    assert not problem.is_perfect({"success_rate": 1.0}, "crafter_u")  # one good map is not the game
+    assert not problem.is_perfect({"success_rate": 1.0}, "crafter_c")
     scores = problem.evaluation_metrics([{"info": {"achievements": both}}, {"info": {}}])
     assert scores["eval_progress"] == pytest.approx(100 / 22)
     assert scores["eval_success_rates"]["wake_up"] == 50

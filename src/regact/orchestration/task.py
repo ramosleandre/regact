@@ -515,7 +515,7 @@ async def run_task(
                 workdir=workdir,
                 output_dir=output_dir,
                 logger=logger,
-                is_perfect=problem.is_perfect,
+                is_perfect=functools.partial(problem.is_perfect, task_name=task_name),
                 main_metrics=lambda results: problem.main_scores(
                     {
                         **results.get("aggregate", {}),

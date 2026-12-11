@@ -211,10 +211,10 @@ class BaseProblem(ABC):
         """
         return {"success": False, "reward": 0.0, "steps": steps}
 
-    def is_perfect(self, aggregate: dict[str, Any]) -> bool:
+    def is_perfect(self, aggregate: dict[str, Any], task_name: str | None = None) -> bool:
         """Whether a submission's aggregate is a PERFECT solve - the loop may then stop the run
         early. Default: ``success_rate >= 1.0``. Override where 'perfect' is a different metric
-        (e.g. ARC's full level-completion)."""
+        (e.g. ARC's full level-completion) or depends on the task."""
         return float(aggregate.get("success_rate", 0.0)) >= 1.0
 
     def derived_submission_metrics(

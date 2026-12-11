@@ -9,7 +9,8 @@ Three kinds of task. A life always starts with an empty inventory and nothing un
 score is the number of achievements unlocked within it.
 
 - seeded (``crafter_s3``): every life starts on the same map, seed 3. It measures how far an
-  agent gets in one world it can come back to.
+  agent gets in one world it can come back to, and ends with the first life that unlocks all
+  the achievements.
 - unseeded (``crafter_u``): every life is on a new map, drawn from the stream ``map_stream``:
   an attempt of the task is run on a stream of its own. It measures how an agent plays while it
   learns the game.
@@ -215,7 +216,8 @@ def _milestones(env: Any) -> list[str]:
 
 class CrafterProblem(BaseProblem):
     """A task is a Crafter world or a stream of them. A life is scored by the achievements
-    unlocked within it; no task ends early, since one good life is not a solved game."""
+    unlocked within it. A seeded task is won by a life with all of them; the others never end
+    early, since one good life on one map is not a solved game."""
 
     name = "crafter"
     main_metrics = (
@@ -349,8 +351,8 @@ class CrafterProblem(BaseProblem):
             )
         return reminder
 
-    def is_perfect(self, aggregate: dict[str, Any]) -> bool:
-        return False
+    def is_perfect(self, aggregate: dict[str, Any], task_name: str | None = None) -> bool:
+        return bool(task_name and task_name.startswith(_TASK)) and super().is_perfect(aggregate)
 
     def progress_value(self, info: dict[str, Any]) -> float | None:
         return len(_unlocked(info))

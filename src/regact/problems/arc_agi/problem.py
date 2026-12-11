@@ -571,7 +571,7 @@ class ArcAgiProblem(BaseProblem):
             "level_completion_rate": 0.0,
         }
 
-    def is_perfect(self, aggregate: dict[str, Any]) -> bool:
+    def is_perfect(self, aggregate: dict[str, Any], task_name: str | None = None) -> bool:
         return float(aggregate.get("win_rate", 0.0)) >= 1.0
 
     def aggregate_episode_metrics(self, episodes: list[dict[str, Any]]) -> dict[str, Any]:

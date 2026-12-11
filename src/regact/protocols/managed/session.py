@@ -376,7 +376,9 @@ class ManagedCoordinator:
                     metrics = self.problem.compute_episode_metrics(
                         Obs.from_json(obs), steps=self.env.live.action_count
                     )
-                    if self.problem.is_perfect(self.problem.aggregate_episode_metrics([metrics])):
+                    if self.problem.is_perfect(
+                        self.problem.aggregate_episode_metrics([metrics]), self.task
+                    ):
                         self.terminal = self.terminal or "solved"
                     self._limit()
                     self.persist()
@@ -1092,7 +1094,7 @@ class ManagedCoordinator:
             metrics = self.problem.failure_metrics(steps=steps)
         result["metrics"] = metrics
         result["aggregate"] = self.problem.aggregate_episode_metrics([metrics])
-        if self.problem.is_perfect(result["aggregate"]) and self.terminal not in (
+        if self.problem.is_perfect(result["aggregate"], self.task) and self.terminal not in (
             "observation_determinism_violation",
             "environment_or_storage_failure",
             "framework_failure",
