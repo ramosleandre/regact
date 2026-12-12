@@ -1089,12 +1089,13 @@ class ManagedCoordinator:
         # A single-instance episode spans several calls; its metrics count all of them.
         steps = self.env.live.episode_action_count
         metrics = self.problem.compute_episode_metrics(Obs.from_json(obs), steps=steps)
+        reached = self.problem.aggregate_episode_metrics([metrics])  # a controller error after a win keeps the win
         if result["stop_reason"] in AGENT_ERRORS:
             result["observed_metrics_before_error"] = metrics
             metrics = self.problem.failure_metrics(steps=steps)
         result["metrics"] = metrics
         result["aggregate"] = self.problem.aggregate_episode_metrics([metrics])
-        if self.problem.is_perfect(result["aggregate"], self.task) and self.terminal not in (
+        if self.problem.is_perfect(reached, self.task) and self.terminal not in (
             "observation_determinism_violation",
             "environment_or_storage_failure",
             "framework_failure",

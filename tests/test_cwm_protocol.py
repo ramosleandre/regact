@@ -456,6 +456,17 @@ def test_full_solve_closes_run_without_submission(rig):
     assert not (c.workdir / "submissions").exists()
 
 
+def test_a_controller_error_after_the_win_still_solves(rig, monkeypatch):
+    c, _ = rig
+    accept(c)
+    won_at_3 = lambda obs, steps: {"success": steps >= 3, "steps": steps}  # noqa: E731
+    monkeypatch.setattr(c.problem, "compute_episode_metrics", won_at_3)
+    exploration(c, (1, 1, 1, 99))
+    result = c.tool("RunController", {})
+    assert result["stop_reason"] == "controller_error" and not result["metrics"]["success"]
+    assert result["exit_reason"] == "solved", result
+
+
 def test_submitted_symlinks_and_plan_output_symlinks_are_rejected(rig, tmp_path):
     c, _ = rig
     collect(c)
