@@ -205,6 +205,24 @@ def test_apptainer_binds_the_bwrap_allowlist_into_its_image(
     assert isolated[isolated.index("--network") + 1] == "none"
 
 
+def test_apptainer_hides_a_denied_path_once_when_its_parent_is_denied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runtime, "_apptainer_image", "/images/agent.sif")
+    problems = tmp_path / "regact" / "problems"
+    (problems / "grid_games").mkdir(parents=True)
+    out = wrap_argv(
+        SandboxRuntime.APPTAINER,
+        ["x"],
+        workdir=str(tmp_path / "wd"),
+        deny_read=[str(problems / "grid_games"), str(problems)],
+    )
+    binds = [out[i + 1] for i, arg in enumerate(out) if arg == "--bind"]
+    assert [b for b in binds if b.startswith(runtime._empty_dir())] == [
+        f"{runtime._empty_dir()}:{os.path.realpath(problems)}:ro"
+    ]
+
+
 def test_apptainer_without_an_image_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runtime, "_apptainer_image", None)
     with pytest.raises(RuntimeError, match="apptainer_image"):

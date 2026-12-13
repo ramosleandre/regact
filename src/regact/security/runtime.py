@@ -585,11 +585,11 @@ def _apptainer(
     ]
     binds.append((wd, inside, "rw"))
     binds += [(path, path, "rw") for path in (os.path.realpath(p) for p in allow_rw)]
-    binds += [
-        (_empty_dir(), path, "ro")
-        for path in (os.path.realpath(p) for p in deny_read)
-        if os.path.isdir(path)
-    ]
+    denied = sorted({os.path.realpath(p) for p in deny_read if os.path.isdir(p)})
+    # A path inside another denied one is already hidden, and binding over it would make Apptainer
+    # mkdir its mount point inside the read-only empty dir (regact.problems holds grid_games).
+    denied = [p for p in denied if not any(p.startswith(q + os.sep) for q in denied)]
+    binds += [(_empty_dir(), path, "ro") for path in denied]
     cmd = [executable, "exec", "--contain", "--pid", "--ipc"]
     cmd += ["--no-mount", "hostfs,bind-paths,cwd"]
     for source, target, mode in dict.fromkeys(binds):
