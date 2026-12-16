@@ -78,8 +78,9 @@ async def test_act_takes_its_actions_as_a_tool_argument(make_rig):  # noqa: F811
     assert refused.is_error and "one argument" in refused.data
 
 
+@pytest.mark.parametrize("tool_protocol", ["client_cli", "bash_block", "hermes_xml", "glm"])
 @pytest.mark.parametrize("protocol_name", ["vanilla", "cwm"])
-def test_an_act_brief_never_mentions_a_controller(tmp_path, protocol_name):
+def test_an_act_brief_never_mentions_a_controller(tmp_path, protocol_name, tool_protocol):
     config = RunConfig(
         AgentConfig(AgentName.SCRIPTED),
         ProblemConfig("fake"),
@@ -103,7 +104,7 @@ def test_an_act_brief_never_mentions_a_controller(tmp_path, protocol_name):
     prompt = protocol.build_system_prompt(
         Problem(),
         "counter",
-        tool_protocol="client_cli",
+        tool_protocol=tool_protocol,
         tool_names=["Act"],
         verbalize_variant="off",
     )

@@ -101,6 +101,13 @@ _ACT_MANAGED = (
     ("Controllers and the CWM cannot access", "Your CWM's functions cannot access"),
     (" Your controller receives the whole `frame`, as integers.", ""),
 )
+# The text dialects' terminal block (prompt/*_terminal.md).
+_ACT_TERMINAL = (
+    ("what your current controller does", "what your current approach does"),
+    ("my controller reaches the target", "my action list reaches the target"),
+    ("fix that step in the controller", "fix that step in the list"),
+)
+_ACT_TERMINAL_EXAMPLES = {**_TERMINAL_EXAMPLES, "CONTROLLER_PATH": _TERMINAL_EXAMPLES["SCRIPT_PATH"]}
 
 
 def image_preview_instructions(options: Any, *, can_view_images: bool = True) -> str:
@@ -271,7 +278,7 @@ def build_prompt(
                 flags=re.MULTILINE,
             )
         workspace, workflow = (act_wording(t, _ACT_MANAGED) for t in (workspace, workflow))
-    return PromptBuilder().assemble_system_prompt(
+    prompt = PromptBuilder().assemble_system_prompt(
         [
             _render("role.md"),
             workspace,
@@ -282,10 +289,11 @@ def build_prompt(
         tool_protocol=tool_protocol,
         tool_names=tool_names,
         verbalize_variant=verbalize_variant,
-        terminal_examples=_TERMINAL_EXAMPLES,
+        terminal_examples=_ACT_TERMINAL_EXAMPLES if act else _TERMINAL_EXAMPLES,
         command_script=command_script,
         command_descriptions=commands,
     )
+    return act_wording(prompt, _ACT_TERMINAL) if act else prompt
 
 
 def reset_commands(config, problem):
