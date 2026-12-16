@@ -452,6 +452,7 @@ def _tag_tool_calls(turns: list[TurnView], submissions: list[SubmissionView]) ->
 _COMMAND_EVENTS = (
     "RunController",
     "SubmitExplorationController",  # the CWM v4 name of RunController
+    "Act",  # RunController's place without policy programs
     "UpdateCodeWorldModel",
     "PlanInCWM",
     "ResetLevel",
@@ -519,7 +520,7 @@ def _link_store_records(turns: list[TurnView], store: Path) -> None:
         if runs := [
             result["exploration_id"]
             for _, kind, result in mine
-            if kind in ("RunController", "SubmitExplorationController")
+            if kind in ("RunController", "SubmitExplorationController", "Act")
             and type(result.get("exploration_id")) is int
             and "observation_sequence" in result
         ]:

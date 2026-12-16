@@ -110,6 +110,14 @@ When enabled (it needs `agent.vision=true`), previews are written to `tmp/images
 
 ARC's `info.state="GAME_OVER"` is game metadata. The generic framework uses `is_done` and problem metrics rather than branching on that string. There is no `ExitTask` command or independent final policy re-score in these two protocols.
 
+## Acting without policy programs (`protocol.policy_programs=false`)
+
+The agent writes no controller: `Act` replaces `RunController` and takes the actions themselves, a JSON list in the game's format, played in order (`python framework/commands.py Act '[1, 1, 3]'`; the native tool takes `{"actions": [...]}`). Everything else is the `RunController` path: the same lifecycle, recording, per-step CWM check, limits and feedback, the list standing in for a controller that plays it and stops when it ends. `controller.py` and `framework/action_list_controller.py` are not in the workspace, and the prompt and docs say Act wherever they said controller; the rest is word for word the same.
+
+- A list holds at most `protocol.max_actions_per_RunController` actions; a longer or empty one, or one that is not a list, is refused before any action.
+- The call stops at the end of the list (`actions_played`), the game's end, an invalid action (`invalid_action`, scored like `controller_error`), a limit, or, in CWM, the first contradiction; the actions after a stop are not played.
+- The CWM is checked exactly as with controllers, but nothing reads its State during a call.
+
 ## Explicit resets
 
 | Command | ARC | MiniGrid |
@@ -169,7 +177,8 @@ These are repository defaults from [vanilla.yaml](../src/regact/conf/protocol/va
 | `protocol.n_unique_observations_in_initial_collection` | `1` | Initial collection target, including reset observation; 1 = no random actions |
 | `protocol.max_actions_per_initial_collection` | `1000` | Initial random steps |
 | `protocol.max_seconds_per_initial_collection` | `30` | Initial collection wall time |
-| `protocol.max_actions_per_RunController` | `100` | Real actions in one `RunController` |
+| `protocol.policy_programs` | `true` | `false`: no controller, the agent plays action lists with `Act` (above) |
+| `protocol.max_actions_per_RunController` | `100` | Real actions in one `RunController`, or in one `Act` list |
 | `protocol.n_tmp_images_saved_per_exploration` | `0` | Maximum automatic previews per call; above `0` requires `agent.vision=true` |
 | `protocol.one_command_per_tool_call` | `true` | Each agent tool call may issue one framework command of each name (one `RunController`, one reset, one `UpdateCodeWorldModel`); a repeat inside the same call, from a shell loop or a background process, is refused with an explanation and not executed. A command the framework cannot attribute to any tool call runs |
 | `protocol.execution.max_seconds_per_call` | `5` | One isolated callback/startup, including communication and serialization |

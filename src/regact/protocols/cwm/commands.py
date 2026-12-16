@@ -8,6 +8,7 @@ COMMANDS = {
     "RunController": (
         "Run a fresh controller from controller.py, checking real steps against the accepted CWM."
     ),
+    "Act": "Play a JSON list of actions in order, checking real steps against the accepted CWM.",
 }
 
 
@@ -20,5 +21,6 @@ def enabled_commands(options: CwmConfig) -> dict[str, str]:
     return {
         name: description
         for name, description in COMMANDS.items()
-        if name != "PlanInCWM" or options.planner.enabled
+        if (name != "PlanInCWM" or options.planner.enabled)
+        and name != ("Act" if options.policy_programs else "RunController")
     }

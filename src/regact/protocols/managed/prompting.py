@@ -5,6 +5,7 @@ one source. The environment section is the same for every game: a problem contri
 its action format line. Protocols and switches add their own files and workflow steps.
 """
 
+import re
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -66,7 +67,40 @@ def workspace_tree(
 
 def action_cap_sentence(options: Any) -> str:
     cap = options.max_actions_per_RunController
-    return f" A call plays at most {cap} actions." if cap is not None else ""
+    if cap is None:
+        return ""
+    return f" A call plays at most {cap} actions." if options.policy_programs else (
+        f" A list holds at most {cap} actions."
+    )
+
+
+def act_wording(text: str, replacements: Iterable[tuple[str, str]]) -> str:
+    """The Act version of a text written for controllers (several phrases exist only in some
+    configurations). A controller left after rewording is an error: a reworded source fails
+    loudly instead of leaving a controller sentence in an Act prompt."""
+    for old, new in replacements:
+        text = text.replace(old, new)
+    if leftover := re.search(r"[^\n]*controller[^\n]*", text, re.IGNORECASE):
+        raise ValueError(f"Act wording leaves a controller: {leftover.group(0)!r}")
+    return text
+
+
+# Without policy programs nothing the agent writes runs as a controller.
+_ACT_MANAGED = (
+    ("The framework reads your controller from `controller.py`. ", ""),
+    ("After a `RunController` call", "After an `Act` call"),
+    (" What your controller prints is discarded.", ""),
+    (
+        "Only the final observation is shown, and what your controller prints is discarded.",
+        "Only the final observation is shown.",
+    ),
+    ("RunController continues from", "Act continues from"),
+    ("Each RunController starts", "Each Act starts"),
+    (" Every call creates a fresh controller; its private memory is not carried over.", ""),
+    (" A controller may keep internal memory during one call.", ""),
+    ("Controllers and the CWM cannot access", "Your CWM's functions cannot access"),
+    (" Your controller receives the whole `frame`, as integers.", ""),
+)
 
 
 def image_preview_instructions(options: Any, *, can_view_images: bool = True) -> str:
@@ -172,19 +206,32 @@ def build_prompt(
         )
     if phase_steps:
         steps.append(phase_steps.strip())
-    steps.append(
-        _render(
-            "write_controller.md",
-            INPUT="state" if uses_model else "obs",
-            INPUT_DESCRIPTION=(
-                "Both receive the State of your accepted CWM: built by `get_initial_state`, then "
-                "advanced by `step` after each action."
-                if uses_model
-                else "Both receive the current observation dictionary."
-            ),
+    act = not options.policy_programs
+    if act:
+        steps.append(
+            _render(
+                "act.md",
+                ACT="`python framework/commands.py Act '<actions>'` (for example "
+                "`python framework/commands.py Act '[1, 1, 3]'`)"
+                if uses_control_cli(tool_protocol)
+                else "the `Act` tool",
+                ACTION_CAP="" if uses_model else action_cap_sentence(options),  # in its phase step
+            )
         )
-    )
-    if not uses_model:
+    else:
+        steps.append(
+            _render(
+                "write_controller.md",
+                INPUT="state" if uses_model else "obs",
+                INPUT_DESCRIPTION=(
+                    "Both receive the State of your accepted CWM: built by `get_initial_state`, "
+                    "then advanced by `step` after each action."
+                    if uses_model
+                    else "Both receive the current observation dictionary."
+                ),
+            )
+        )
+    if not uses_model and not act:
         steps.append(
             _render(
                 "run_controller.md",
@@ -215,6 +262,15 @@ def build_prompt(
         INACCESSIBLE="the dataset, " if buffer else "",
         EXECUTION_LIMITS=execution_limits(options),
     )
+    if act:
+        if not uses_model:  # no submitted code at all: its rules become the invalid-action rule
+            workflow = re.sub(
+                r"^Controllers cannot access .*$",
+                "An invalid action stops the call; the actions before it are kept.",
+                workflow,
+                flags=re.MULTILINE,
+            )
+        workspace, workflow = (act_wording(t, _ACT_MANAGED) for t in (workspace, workflow))
     return PromptBuilder().assemble_system_prompt(
         [
             _render("role.md"),
