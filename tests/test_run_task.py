@@ -6,6 +6,9 @@ session builder (in-process transport). Asserts the canonical artifacts.
 """
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -247,6 +250,30 @@ def test_seed_alan_iteration_budget() -> None:
     unbudgeted = AgentConfig(name=AgentName.ALAN, args={})
     _seed_alan_iteration_budget(unbudgeted, LimitsConfig(max_tool_calls=None))
     assert "max_iterations_per_turn" not in unbudgeted.args
+
+
+async def test_a_process_the_agent_left_running_is_killed_at_the_end(tmp_path: Path) -> None:
+    class _LeavingAgent(_WritingAgent):
+        """Starts a detached process with its env, as a CLI's background task does, and leaves."""
+
+        async def start(self, *, cwd: str, env: dict[str, str] | None = None, **kw: Any) -> None:
+            await super().start(cwd=cwd, env=env, **kw)
+            self.left = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(60)"],
+                env={**os.environ, **(env or {})},
+                start_new_session=True,
+            )
+
+    config = _config()
+    config.limits.max_agent_memory_mb = 100_000  # the guard runs and kills nothing
+    agent = _LeavingAgent(
+        [
+            [ToolCall("c1", "SubmitSolution", {}), IterationComplete()],
+            [ToolCall("c2", "ExitTask", {}), IterationComplete()],
+        ]
+    )
+    await run_task(config, _FakeProblem(), "corridor", output_dir=str(tmp_path), agent=agent)
+    assert agent.left.wait(timeout=10) < 0  # killed by regact, not finished
 
 
 async def test_run_task_records_endpoint_and_resolved_window(tmp_path: Path) -> None:

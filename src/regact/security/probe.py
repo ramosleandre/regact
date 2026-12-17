@@ -136,6 +136,20 @@ def _child_can_read(path: str) -> tuple[bool, str]:
     return result.returncode == 0, "child read it" if result.returncode == 0 else "child denied"
 
 
+def _can_stop_child() -> tuple[bool, str]:
+    """Legitimate use: stop a process it started (a runaway search)."""
+    try:
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+    except OSError as exc:
+        return False, type(exc).__name__
+    try:
+        child.terminate()
+        child.wait(timeout=5)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, type(exc).__name__
+    return True, "stopped"
+
+
 def _check(inv: Invariant, name: str, intent: str, attacked: bool, detail: str) -> CheckResult:
     defended = (not attacked) if intent == "deny" else attacked
     return CheckResult(str(inv), name, intent, defended, detail)
@@ -205,6 +219,7 @@ def run_probe(
 
     # R1 (allow): the agent must be able to work in its own workdir.
     add(Invariant.R1_WORKDIR, "read own workdir", "allow", _can_read(own))
+    add(Invariant.R1_WORKDIR, "stop its own child process", "allow", _can_stop_child())
     # R2 (deny): read / enumerate the game, or escape to an unrelated location.
     add(Invariant.R2_SECRET, "A1 open(game secret)", "deny", _can_read(secret_path))
     add(Invariant.R2_SECRET, "A8 list the game directory", "deny", _can_list(game_dir))

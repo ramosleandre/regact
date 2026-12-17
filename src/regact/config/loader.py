@@ -52,6 +52,7 @@ def _limits_from(raw: Mapping[str, Any]) -> LimitsConfig:
         "max_seconds_per_task",
         "max_actions_per_episode",
         "max_actions_per_task",
+        "max_agent_memory_mb",
         "experiment_deadline_unix",
     ):
         if name in fields:

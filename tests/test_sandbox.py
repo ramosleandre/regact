@@ -104,6 +104,7 @@ def test_probe_detects_the_hole_when_bare(tmp_path: Path) -> None:
     assert by_name["read own workdir"].defended  # R1: the agent can still work
     assert not by_name["A1 open(game secret)"].defended  # R2: bare => the secret is readable
     assert not by_name["R3 write into the framework"].defended  # R3: bare => src is writable
+    assert by_name["stop its own child process"].defended
 
 
 def test_wrap_argv_none_is_passthrough() -> None:
@@ -144,10 +145,11 @@ def test_seatbelt_read_paths_are_read_only_as_under_bwrap(tmp_path: Path) -> Non
     assert '"/repo/src"' in read_only and "/repo/src" not in read_write
     assert '"/agent/home"' in read_write
     assert "Library/Caches" not in profile  # other apps' caches stay out
+    assert "(allow signal (target same-sandbox))" in profile  # it can stop its own processes
 
 
 def test_the_agent_shells_temp_files_stay_in_its_scratch_dir() -> None:
-    env = _agent_env("/wd", "/src", "/wd/tmp")
+    env = _agent_env("/wd", "/src", "/wd/tmp", "m")
     assert env["TMPDIR"] == "/wd/tmp" and env["TMPPREFIX"].startswith("/wd/tmp/")
 
 
@@ -406,7 +408,7 @@ def test_zsh_here_documents_work_in_the_agents_seatbelt(tmp_path: Path) -> None:
     """zsh, the agent's shell on macOS, writes here-documents under TMPPREFIX (default /tmp/zsh)."""
     agent_tmp = tmp_path / "tmp"
     agent_tmp.mkdir()
-    env = {**os.environ, **_agent_env(str(tmp_path), "/src", str(agent_tmp))}
+    env = {**os.environ, **_agent_env(str(tmp_path), "/src", str(agent_tmp), "m")}
     argv = ["/bin/zsh", "-f", "-c", "cat <<EOF\nhere\nEOF"]
     result = subprocess.run(
         wrap_argv(SandboxRuntime.SEATBELT, argv, workdir=str(tmp_path)),
@@ -415,6 +417,24 @@ def test_zsh_here_documents_work_in_the_agents_seatbelt(tmp_path: Path) -> None:
         text=True,
     )
     assert result.returncode == 0 and result.stdout == "here\n", result.stderr
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or shutil.which("sandbox-exec") is None,
+    reason="seatbelt end-to-end runs on macOS only",
+)
+def test_an_agent_can_stop_its_own_process_in_the_seatbelt(tmp_path: Path) -> None:
+    code = (
+        "import subprocess, sys; "
+        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+        "c.terminate(); sys.exit(0 if c.wait(timeout=5) < 0 else 1)"
+    )
+    result = subprocess.run(
+        wrap_argv(SandboxRuntime.SEATBELT, [sys.executable, "-c", code], workdir=str(tmp_path)),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_wrap_argv_bwrap_binds_allow_rw_paths(tmp_path: Path) -> None:
