@@ -101,6 +101,25 @@ def _agent_regact_read_paths(src_dir: str) -> list[str]:
     ]
 
 
+def _agent_env(agent_workdir: str, src_dir: str, agent_tmp: str) -> dict[str, str]:
+    """What every backend's agent process gets on top of the launcher's environment."""
+    # 'python' on the agent's PATH is the interpreter that runs regact (has httpx +
+    # regact); system python3 has neither, so the agent's 'python foo.py' used to die on
+    # import. sys.executable's dir works on every install (venv, HPC module, cluster) and is
+    # already bound (under sys.prefix).
+    agent_bin = os.path.dirname(sys.executable)
+    # workdir first so ``import framework`` (and code_library) resolves no matter
+    # which directory the agent runs a script from - Python only puts the script's
+    # own dir on sys.path, so ``python code_library/probe.py`` otherwise can't see
+    # the root-level framework/ package.
+    return {
+        "PATH": os.pathsep.join([agent_bin, os.environ.get("PATH", "")]),
+        "PYTHONPATH": os.pathsep.join([agent_workdir, src_dir]),
+        "TMPDIR": agent_tmp,
+        "TMPPREFIX": os.path.join(agent_tmp, "zsh"),  # zsh's here-documents ignore TMPDIR
+    }
+
+
 @functools.cache  # resolving the installed distributions takes ~0.3 s, and every worker needs it
 def _secret_module_paths(modules: tuple[str, ...]) -> tuple[str, ...]:
     """On-disk dirs of the game packages (engine/data lib) and of their installed metadata
@@ -573,23 +592,10 @@ async def run_task(
             else:
                 agent_tmp, agent_workdir = os.path.join(workdir, "tmp"), workdir
                 os.makedirs(agent_tmp, exist_ok=True)
-            # 'python' on the agent's PATH is the interpreter that runs regact (has httpx +
-            # regact); system python3 has neither, so the agent's 'python foo.py' used to die on
-            # import. sys.executable's dir works on every install (venv, HPC module, cluster) and is
-            # already bound (under sys.prefix). Applies to all backends.
-            agent_bin = os.path.dirname(sys.executable)
-            # workdir first so ``import framework`` (and code_library) resolves no matter
-            # which directory the agent runs a script from - Python only puts the script's
-            # own dir on sys.path, so ``python code_library/probe.py`` otherwise can't see
-            # the root-level framework/ package.
             hide_from_agents(
                 task_name, problem.name, config.experiment_name, *problem.secret_modules()
             )
-            agent_env = {
-                "PATH": os.pathsep.join([agent_bin, os.environ.get("PATH", "")]),
-                "PYTHONPATH": os.pathsep.join([agent_workdir, src_dir]),
-                "TMPDIR": agent_tmp,
-            }
+            agent_env = _agent_env(agent_workdir, src_dir, agent_tmp)
             egress: EgressProxy | None = None
             egress_hosts = agent.host_egress_hosts()
             if net_isolation and egress_hosts:

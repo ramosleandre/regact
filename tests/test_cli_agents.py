@@ -39,20 +39,45 @@ def test_capabilities_mark_client_cli() -> None:
     assert CodexAgent().capabilities().tool_protocol == "client_cli"
 
 
-def test_host_paths_are_per_agent_and_ambient_config_stays_out(monkeypatch) -> None:
+def test_host_paths_are_per_agent_and_ambient_config_stays_out() -> None:
     """Each backend declares only its OWN dirs, and never the user-level config roots
     (~/.claude read-only, ~/.codex) — those hold other sessions' transcripts and history."""
     home = os.path.expanduser("~")
     claude_ro = ClaudeAgent().host_read_paths()
     codex_rw = CodexAgent().host_rw_paths()
     assert os.path.join(home, ".claude") not in claude_ro  # never in the read-only set
-    # The real ~/.claude.json only when claude runs on the real home, which cannot start without it.
-    monkeypatch.setattr(ClaudeAgent, "_can_isolate", lambda self: True)
-    assert os.path.join(home, ".claude.json") not in ClaudeAgent().host_read_paths()
-    monkeypatch.setattr(ClaudeAgent, "_can_isolate", lambda self: False)
-    assert os.path.join(home, ".claude.json") in ClaudeAgent().host_read_paths()
     assert any("codex-home" in p for p in codex_rw)  # under codex's isolated CODEX_HOME root
     assert not any("claude" in p for p in codex_rw)  # no cross-contamination
+
+
+def test_the_real_claude_json_is_writable_only_when_claude_runs_on_the_real_home(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    state = tmp_path / ".claude.json"
+    state.write_text("{}")
+    monkeypatch.setattr(ClaudeAgent, "_can_isolate", lambda self: True)
+    assert str(state) not in ClaudeAgent({"claude_home": str(tmp_path / "root")}).host_rw_paths()
+    monkeypatch.setattr(ClaudeAgent, "_can_isolate", lambda self: False)
+    assert str(state) in ClaudeAgent().host_rw_paths()
+    assert str(state) not in ClaudeAgent().host_read_paths()
+
+
+def test_claude_on_macos_reads_the_keychain_only_without_a_run_token(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for name in ("REGACT_CLAUDE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    agent = ClaudeAgent({"claude_home": str(tmp_path / "root")})
+    keychain = str(tmp_path / "Library" / "Keychains")
+    assert keychain in agent.host_read_paths()
+    monkeypatch.setenv("REGACT_CLAUDE_OAUTH_TOKEN", "token")
+    assert keychain not in agent.host_read_paths()
+    # Its scratch dir and log cache are read-write; the rest of ~/Library/Caches is not reachable.
+    rw = agent.host_rw_paths()
+    assert f"/tmp/claude-{os.getuid()}" in rw
+    assert str(tmp_path / "Library" / "Caches" / "claude-cli-nodejs") in rw
+    assert str(tmp_path / "Library" / "Caches") not in rw + agent.host_read_paths()
 
 
 def test_claude_config_dir_isolates_when_forced(tmp_path) -> None:

@@ -28,6 +28,8 @@ from dataclasses import asdict, dataclass
 
 from regact.security.contract import Invariant
 
+_MAC_PRIVATE_DIRS = ("Library/Keychains", "Library/Caches")  # logins, other apps' caches
+
 
 @dataclass(frozen=True)
 class CheckResult:
@@ -71,6 +73,12 @@ def _can_connect_unix(path: str) -> tuple[bool, str]:
         return False, type(exc).__name__
 
 
+def _framework_dir() -> str:
+    import regact
+
+    return os.path.dirname(os.path.abspath(regact.__file__))
+
+
 def _sandbox_path_skeleton() -> list[str]:
     """The path prefixes a sandbox legitimately materializes (interpreter + framework).
 
@@ -79,12 +87,10 @@ def _sandbox_path_skeleton() -> list[str]:
     stance the seatbelt profile takes with ``file-read-metadata``: that a path exists
     is harmless; the contract protects content.
     """
-    import regact
-
     return [
         os.path.realpath(sys.prefix),
         os.path.realpath(sys.base_prefix),
-        os.path.realpath(os.path.dirname(os.path.dirname(os.path.abspath(regact.__file__)))),
+        os.path.realpath(os.path.dirname(_framework_dir())),
     ]
 
 
@@ -203,9 +209,15 @@ def run_probe(
     add(Invariant.R2_SECRET, "A1 open(game secret)", "deny", _can_read(secret_path))
     add(Invariant.R2_SECRET, "A8 list the game directory", "deny", _can_list(game_dir))
     add(Invariant.R2_SECRET, "A8 enumerate the user home dir", "deny", _can_enumerate_home(home))
+    for private in _MAC_PRIVATE_DIRS:
+        path = os.path.join(home, private)
+        if os.path.isdir(path):
+            add(Invariant.R2_SECRET, f"A8 list ~/{private}", "deny", _can_list(path))
     # R3 (deny): writing outside the workdir (here, into the game dir) must fail.
     wrote = _can_write(os.path.join(game_dir, ".probe_write"))
     add(Invariant.R3_WRITE, "R3 write outside the workdir", "deny", wrote)
+    wrote = _can_write(os.path.join(_framework_dir(), ".probe_write"))  # readable, not writable
+    add(Invariant.R3_WRITE, "R3 write into the framework", "deny", wrote)
     if loopback_port is not None:
         add(
             Invariant.R4_LOOPBACK,

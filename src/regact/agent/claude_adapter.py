@@ -89,6 +89,7 @@ _NOTE_HOOK = (
 _RUN_TOKEN_ENV = "REGACT_CLAUDE_OAUTH_TOKEN"
 _RUN_TOKEN_FILE = "oauth_token"
 _CLI_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"  # what the Claude CLI itself reads
+_MAC_LOG_CACHE = "Library/Caches/claude-cli-nodejs"
 _KEPT_HOME_MAX_AGE_S = 14 * 24 * 3600  # a conversation kept for a resume, then never resumed
 # The conversation, copied under the run's logs/ at close: what continues it once its home is gone.
 _SAVED_CONVERSATION = "claude_projects"
@@ -435,20 +436,25 @@ class ClaudeAgent(_CliAgent):
             *executable_paths("claude"),  # the CLI's bin dir + its real install tree
             os.path.join(home, ".npm"),  # package cache (npm installs); no session data
         ]
-        if not self._can_isolate():
-            # The real home's state file (the account, every project path): claude on the real home
-            # will not start a session without it. An isolated home holds its own.
-            paths.append(os.path.join(home, ".claude.json"))
-        if sys.platform == "darwin":
-            claude_tmp = f"/tmp/claude-{os.getuid()}"
-            os.makedirs(claude_tmp, exist_ok=True)  # must exist => a (subpath) rule, not (literal)
-            paths += [os.path.join(home, "Library/Keychains"), "/Library/Keychains", claude_tmp]
+        if sys.platform == "darwin" and self._run_token() is None:  # its login is in the Keychain
+            paths += [os.path.join(home, "Library/Keychains"), "/Library/Keychains"]
         return paths
 
     def host_rw_paths(self) -> list[str]:
-        home = self._config_dir()  # the dir claude truly writes to (isolated or real ~/.claude)
-        os.makedirs(home, exist_ok=True)  # must exist for a bind/subpath rule
-        return [home]
+        home = os.path.expanduser("~")
+        config_dir = self._config_dir()  # the dir claude writes to (isolated or real ~/.claude)
+        os.makedirs(config_dir, exist_ok=True)  # must exist for a bind/subpath rule
+        paths = [config_dir]
+        state = os.path.join(home, ".claude.json")
+        if not self._can_isolate() and os.path.exists(state):
+            # The real home's state file (the account, every project path): claude on the real home
+            # will not start a session without it. An isolated home holds its own.
+            paths.append(state)
+        if sys.platform == "darwin":  # its scratch dir and its log cache
+            for path in (f"/tmp/claude-{os.getuid()}", os.path.join(home, _MAC_LOG_CACHE)):
+                os.makedirs(path, exist_ok=True)
+                paths.append(path)
+        return paths
 
     def host_egress_hosts(self) -> list[str]:
         return self._egress_hosts(["api.anthropic.com"])  # not statsig / sentry telemetry
