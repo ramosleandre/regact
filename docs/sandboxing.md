@@ -68,7 +68,9 @@ ambient data.
 
 On Linux the agent's whole process tree runs on at most `sandbox_opts.max_cpus` cores (default 16; `null` = no cap), through CPU affinity (`taskset`). The cap is taken within the cores the process may already use, so under Slurm it never exceeds the job's allocation. It keeps a run's compute comparable between the laptop and a cluster node: one agent once ran about 40 parallel searches on 28 cores.
 
-Under bwrap the agent sees its workdir at `/workspace` (`AGENT_WORKDIR`), not at its host path, which names the experiment, the model and the task. Its `/tmp` is a private tmpfs. Seatbelt cannot move a path, so on macOS (and without a sandbox) the agent sees the host path.
+Every agent process inherits `REGACT_RUN_MARK`, a random value per task ([`security/processes.py`](../src/regact/security/processes.py)). When the task ends, every process holding it is killed, including the ones that detached into their own session, on every platform. Under bwrap the pid namespace already kills them when the CLI exits; on macOS and without a sandbox nothing else would. `limits.max_agent_memory_mb` (off by default) caps the memory of those processes together, swapped memory included: above it the largest is killed and the run log records `agent_memory_kill`. It is meant for macOS, where no per-run cgroup exists; Linux launchers put each run in one.
+
+Under bwrap the agent sees its workdir at `/workspace` (`AGENT_WORKDIR`), not at its host path, which names the experiment, the model and the task. Its `/tmp` is a private tmpfs. Seatbelt cannot move a path, so on macOS (and without a sandbox) the agent sees the host path, and it has no private `/tmp`: `TMPDIR` points into the workdir's `tmp/`, and a command that writes to a literal `/tmp/...` path fails with "Operation not permitted". Opening `/tmp` would expose other runs' and the user's files there.
 
 ### HPC interpreter resolution
 
@@ -118,8 +120,7 @@ Isolation prevents runtime database lookup, but cannot prevent an agent copying 
 
 - It is a **filesystem/network allowlist**, not a kernel-attack defense (no gVisor/microVM)
   — the threat model is a cheating agent, not a kernel exploit.
-- On **macOS**, seatbelt puts `allow_read` paths in the read-write set (looser than bwrap's
-  read-only intent) — a known, documented gap.
+- On **macOS** the agent gets no private `/tmp` (see above); bwrap gives it one.
 - The **policy-search evaluator** follows the run's sandbox configuration. For subprocess agents,
   its network isolation is enabled when `sandbox=true` and
   `sandbox_opts.network_isolation` is enabled (the default). Setting `sandbox=false`
