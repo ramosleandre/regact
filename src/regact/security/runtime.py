@@ -432,8 +432,8 @@ def _seatbelt(
         "(allow file* " + " ".join(_sbpl_target(p) for p in read_write) + ")",
     ]
     for prefix in allow_write_prefixes:
-        # Files whose leaf name is random per call (e.g. Claude Code's /tmp/claude-<rand>-cwd);
-        # a subpath rule can't name them, so allow the prefix. Prefixes must be plain paths.
+        # Files whose leaf name is random per call; a subpath rule can't name them, so allow the
+        # prefix. Prefixes must be plain paths.
         rules.append(f'(allow file* (regex #"^{prefix}"))')
     if deny_read:  # carve the game packages back out of the allowed venv (last match wins)
         targets = " ".join(_sbpl_target(os.path.realpath(p)) for p in deny_read)

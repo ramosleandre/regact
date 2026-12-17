@@ -193,7 +193,8 @@ class CodeAgent(ABC):
     def host_write_prefixes(self) -> list[str]:
         """Path PREFIXES under which the backend creates scratch files with RANDOM leaf
         names (so a fixed subpath rule cannot name them; the sandbox allows read+write on
-        anything starting with the prefix). E.g. Claude Code's ``/tmp/claude-<rand>-cwd``.
+        anything starting with the prefix). A prefix in a shared dir also opens other processes'
+        files there: point the backend at a private dir in :meth:`host_rw_paths` when it can.
         Plain strings, regex-anchored by the sandbox. Default: none.
         """
         return []
