@@ -132,7 +132,7 @@ def _memory_kill_logger(logger: RunLogger, cap_mb: int) -> Callable[[MarkedProce
             "WARNING",
             "agent_memory_kill",
             pid=process.pid,
-            rss_mb=process.rss_bytes // 2**20,
+            memory_mb=process.memory_bytes // 2**20,
             total_mb=total // 2**20,
             cap_mb=cap_mb,
             command=process.command[:200],
