@@ -331,6 +331,7 @@ def _seatbelt(
         "(version 1)",
         "(deny default)",
         "(allow process*)",
+        "(allow signal (target same-sandbox))",  # stop its own processes, nothing outside
         "(allow sysctl-read)",
         "(allow mach-lookup)",
         "(allow file-read-metadata)",
