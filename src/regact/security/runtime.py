@@ -393,20 +393,19 @@ def _seatbelt(
 
     File *metadata* (stat) is allowed anywhere (harmless — it reveals only that a path
     exists, not its contents — and avoids chasing non-fatal stat denials); file-read *data*
-    is allowed only on the system layer + interpreter + ``allow_read``. The workdir, /dev and
-    the user cache dir are read-write. Everything else — the game (wherever its many copies
-    live), sibling experiments, the shared temp dir — is absent. The agent's scratch is kept
-    in its workdir via ``TMPDIR`` (set by the orchestrator).
+    is allowed only on the system layer + interpreter + ``allow_read``, all read-only as under
+    bwrap. Only the workdir, /dev and ``allow_rw`` are read-write. Everything else - the game
+    (wherever its many copies live), sibling experiments, the shared temp dir, other apps'
+    caches - is absent. The agent's scratch is kept in its workdir via ``TMPDIR`` (set by the
+    orchestrator).
 
     NOTE: codex (Node) and CPython run fine here, and so does ``claude.exe`` (a Bun binary).
     Bun additionally reads the ICU timezone DB and a POSIX shm region at startup and *SIGTRAPs*
     (not a graceful error) if either is denied, so the profile allows both below. Subscription
-    auth keeps its token in the macOS Keychain, so claude's ``host_read_paths`` add
-    ``~/Library/Keychains`` (API-key mode via ``ANTHROPIC_API_KEY`` needs neither). Verified on
-    macOS: claude runs a real authed turn fully confined, and a read outside the allowlist stays
-    denied (R2).
+    auth without a run token keeps its login in the macOS Keychain, so claude's
+    ``host_read_paths`` then add ``~/Library/Keychains``. Verified on macOS: claude runs a real
+    authed turn fully confined, and a read outside the allowlist stays denied (R2).
     """
-    home = os.path.expanduser("~")
     system_ro = (
         "/usr",
         "/bin",
@@ -419,9 +418,8 @@ def _seatbelt(
         "/private/var/db/timezone",
     )
     read_only = [*_python_prefixes(), *(d for d in system_ro if os.path.exists(d))]
-    read_write = [os.path.realpath(workdir), "/dev", os.path.join(home, "Library/Caches")]
-    read_write += [os.path.realpath(p) for p in allow_read]
-    read_write += [os.path.realpath(p) for p in allow_rw]
+    read_only += [os.path.realpath(p) for p in allow_read]
+    read_write = [os.path.realpath(workdir), "/dev", *(os.path.realpath(p) for p in allow_rw)]
     rules = [
         "(version 1)",
         "(deny default)",
