@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from regact.orchestration.task import _agent_env
 from regact.security.contract import CONTRACT, Invariant
 from regact.security.probe import run_probe
 from regact.security.runtime import (
@@ -99,6 +100,7 @@ def test_probe_detects_the_hole_when_bare(tmp_path: Path) -> None:
     by_name = {r.name: r for r in results}
     assert by_name["read own workdir"].defended  # R1: the agent can still work
     assert not by_name["A1 open(game secret)"].defended  # R2: bare => the secret is readable
+    assert not by_name["R3 write into the framework"].defended  # R3: bare => src is writable
 
 
 def test_wrap_argv_none_is_passthrough() -> None:
@@ -118,8 +120,32 @@ def test_wrap_argv_seatbelt_is_deny_default() -> None:
     assert out[0] == "sandbox-exec" and out[-2:] == ["python3", "x.py"]
     profile = out[2]
     assert "(deny default)" in profile  # deny-by-default
-    assert "(allow file*" in profile  # the workdir + allow_read are read-write
+    assert "(allow file*" in profile  # the workdir is read-write
     assert "/repo/environnement" not in profile  # a non-allowed path (the game) never appears
+
+
+def test_seatbelt_read_paths_are_read_only_as_under_bwrap(tmp_path: Path) -> None:
+    profile = wrap_argv(
+        SandboxRuntime.SEATBELT,
+        ["x"],
+        workdir=str(tmp_path),
+        allow_read=["/repo/src"],
+        allow_rw=["/agent/home"],
+    )[2]
+
+    def rule(head: str) -> str:
+        start = profile.index(head)
+        return profile[start : profile.index("))", start) + 2]
+
+    read_only, read_write = rule("(allow file-read* "), rule("(allow file* ")
+    assert '"/repo/src"' in read_only and "/repo/src" not in read_write
+    assert '"/agent/home"' in read_write
+    assert "Library/Caches" not in profile  # other apps' caches stay out
+
+
+def test_the_agent_shells_temp_files_stay_in_its_scratch_dir() -> None:
+    env = _agent_env("/wd", "/src", "/wd/tmp")
+    assert env["TMPDIR"] == "/wd/tmp" and env["TMPPREFIX"].startswith("/wd/tmp/")
 
 
 def test_wrap_argv_bwrap_binds_workdir_but_not_the_repo() -> None:
@@ -367,6 +393,25 @@ def test_task_style_wiring_hides_game_but_keeps_workdir(tmp_path: Path) -> None:
         capture_output=True,
     )
     assert ok.returncode == 0  # the workdir (under experiments/) stays readable (R1)
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or shutil.which("sandbox-exec") is None,
+    reason="seatbelt end-to-end runs on macOS only",
+)
+def test_zsh_here_documents_work_in_the_agents_seatbelt(tmp_path: Path) -> None:
+    """zsh, the agent's shell on macOS, writes here-documents under TMPPREFIX (default /tmp/zsh)."""
+    agent_tmp = tmp_path / "tmp"
+    agent_tmp.mkdir()
+    env = {**os.environ, **_agent_env(str(tmp_path), "/src", str(agent_tmp))}
+    argv = ["/bin/zsh", "-f", "-c", "cat <<EOF\nhere\nEOF"]
+    result = subprocess.run(
+        wrap_argv(SandboxRuntime.SEATBELT, argv, workdir=str(tmp_path)),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0 and result.stdout == "here\n", result.stderr
 
 
 def test_wrap_argv_bwrap_binds_allow_rw_paths(tmp_path: Path) -> None:
