@@ -93,8 +93,9 @@ class LimitsConfig:
     # roughly 5N wasted model calls, not N - set it in turns and read the cost in calls.
     max_consecutive_no_tool_turns: int | None = 0
     max_actions_per_task: int | None = None  # vanilla/CWM only: real steps, resets excluded
-    # RSS summed over every process the agent started; above it the largest is killed. For hosts
-    # with no per-run cgroup (macOS); submitted code has its own cap (protocol.execution).
+    # Memory (swapped included) summed over every process the agent started; above it the largest
+    # is killed. For hosts with no per-run cgroup (macOS); submitted code has its own cap
+    # (protocol.execution).
     max_agent_memory_mb: int | None = None
     # Absolute end of the whole experiment (UNIX seconds), e.g. the scheduler job's end minus a
     # margin; one instant shared by every task the job runs. A relative budget counts from each

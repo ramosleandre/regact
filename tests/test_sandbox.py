@@ -428,6 +428,7 @@ def test_an_agent_can_stop_its_own_process_in_the_seatbelt(tmp_path: Path) -> No
     )
     result = subprocess.run(
         wrap_argv(SandboxRuntime.SEATBELT, [sys.executable, "-c", code], workdir=str(tmp_path)),
+        cwd=tmp_path,  # python -c imports from its cwd, and the repo is unreadable in the profile
         capture_output=True,
         text=True,
     )
