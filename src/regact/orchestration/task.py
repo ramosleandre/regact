@@ -12,6 +12,7 @@ Scheduler.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import functools
 import json
@@ -20,7 +21,8 @@ import os
 import sys
 import threading
 import time
-from collections.abc import AsyncIterator, Sequence
+import uuid
+from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any, cast
 from urllib.parse import urlparse
 
@@ -51,6 +53,7 @@ from regact.protocols.base import ExperimentProtocol, ProtocolContext
 from regact.protocols.registry import build_protocol
 from regact.security.egress_proxy import EgressProxy
 from regact.security.netbridge import LoopbackMirror
+from regact.security.processes import MARK_VAR, MarkedProcess, guard_memory, kill_marked
 from regact.security.runtime import (
     AGENT_WORKDIR,
     SandboxRuntime,
@@ -101,8 +104,9 @@ def _agent_regact_read_paths(src_dir: str) -> list[str]:
     ]
 
 
-def _agent_env(agent_workdir: str, src_dir: str, agent_tmp: str) -> dict[str, str]:
-    """What every backend's agent process gets on top of the launcher's environment."""
+def _agent_env(agent_workdir: str, src_dir: str, agent_tmp: str, mark: str) -> dict[str, str]:
+    """What every backend's agent process gets on top of the launcher's environment; ``mark``
+    finds the processes it starts (see regact.security.processes)."""
     # 'python' on the agent's PATH is the interpreter that runs regact (has httpx +
     # regact); system python3 has neither, so the agent's 'python foo.py' used to die on
     # import. sys.executable's dir works on every install (venv, HPC module, cluster) and is
@@ -117,7 +121,24 @@ def _agent_env(agent_workdir: str, src_dir: str, agent_tmp: str) -> dict[str, st
         "PYTHONPATH": os.pathsep.join([agent_workdir, src_dir]),
         "TMPDIR": agent_tmp,
         "TMPPREFIX": os.path.join(agent_tmp, "zsh"),  # zsh's here-documents ignore TMPDIR
+        MARK_VAR: mark,
     }
+
+
+def _memory_kill_logger(logger: RunLogger, cap_mb: int) -> Callable[[MarkedProcess, int], None]:
+    def report(process: MarkedProcess, total: int) -> None:
+        logger.log(
+            LogComponent.ORCHESTRATOR,
+            "WARNING",
+            "agent_memory_kill",
+            pid=process.pid,
+            rss_mb=process.rss_bytes // 2**20,
+            total_mb=total // 2**20,
+            cap_mb=cap_mb,
+            command=process.command[:200],
+        )
+
+    return report
 
 
 @functools.cache  # resolving the installed distributions takes ~0.3 s, and every worker needs it
@@ -670,7 +691,8 @@ async def run_task(
             hide_from_agents(
                 task_name, problem.name, config.experiment_name, *problem.secret_modules()
             )
-            agent_env = _agent_env(agent_workdir, src_dir, agent_tmp)
+            mark = uuid.uuid4().hex
+            agent_env = _agent_env(agent_workdir, src_dir, agent_tmp, mark)
             egress: EgressProxy | None = None
             egress_hosts = agent.host_egress_hosts()
             if net_isolation and egress_hosts:
@@ -746,6 +768,7 @@ async def run_task(
                     transcript.write(SystemPrompt(agent.prompt_for_transcript(system_prompt)))
                 finally:
                     await agent.close()
+                    await asyncio.to_thread(kill_marked, mark)
                     if egress is not None:
                         await egress.close()
                     if mirror is not None:
@@ -762,6 +785,7 @@ async def run_task(
                     reason="dry_run",
                 )
                 return "dry_run"
+            memory_guard: asyncio.Task[None] | None = None
             try:
                 await session.prepare(stop)
                 initial_reason = (
@@ -816,6 +840,10 @@ async def run_task(
                 if continued or took_over:
                     first_message += _address_notice(previous_port, experiment.env_port)
 
+                if (cap_mb := config.limits.max_agent_memory_mb) is not None:
+                    memory_guard = asyncio.create_task(
+                        guard_memory(mark, cap_mb, _memory_kill_logger(logger, cap_mb))
+                    )
                 reason = await run_session(
                     agent,
                     experiment=experiment,
@@ -833,11 +861,14 @@ async def run_task(
                     flagging_warning_cap=config.flagging_warning_cap,
                 )
             finally:  # always release the agent subprocess + network plumbing, even on a crash
+                if memory_guard is not None:
+                    memory_guard.cancel()
                 try:
                     await session.close()
                 finally:
                     agent.keep_session = experiment.resumable()
                     await agent.close()
+                    await asyncio.to_thread(kill_marked, mark)  # what it left running, detached too
                     if (usage := agent.usage()) is not None:
                         experiment.agent_usage = usage
                         experiment.save(os.path.join(logs_dir, "experiment_state.json"))
