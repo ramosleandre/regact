@@ -4,6 +4,7 @@ import asyncio
 import os
 import subprocess
 import sys
+import time
 import uuid
 
 from regact.security import processes
@@ -48,6 +49,23 @@ def test_kill_marked_reaches_a_detached_orphan_and_spares_the_rest() -> None:
     finally:
         other.kill()
         other.wait()
+
+
+def test_a_marked_process_memory_is_counted_in_full() -> None:
+    """Linux: resident + swapped; macOS: the physical footprint (RSS leaves compressed out)."""
+    mark = uuid.uuid4().hex
+    big = _marked(mark, "import time; b = bytearray(b'1') * (150 * 2**20); time.sleep(60)")
+    try:
+        memory = 0
+        for _ in range(100):
+            memory = sum(p.memory_bytes for p in marked_processes(mark))
+            if memory >= 150 * 2**20:
+                break
+            time.sleep(0.05)
+        assert memory >= 150 * 2**20
+    finally:
+        big.kill()
+        big.wait()
 
 
 def test_a_bsd_ps_listing_is_read_without_its_environment() -> None:
