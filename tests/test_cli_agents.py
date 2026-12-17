@@ -73,11 +73,27 @@ def test_claude_on_macos_reads_the_keychain_only_without_a_run_token(tmp_path, m
     assert keychain in agent.host_read_paths()
     monkeypatch.setenv("REGACT_CLAUDE_OAUTH_TOKEN", "token")
     assert keychain not in agent.host_read_paths()
-    # Its scratch dir and log cache are read-write; the rest of ~/Library/Caches is not reachable.
+    # Its log cache is read-write; the rest of ~/Library/Caches is not reachable.
     rw = agent.host_rw_paths()
-    assert f"/tmp/claude-{os.getuid()}" in rw
     assert str(tmp_path / "Library" / "Caches" / "claude-cli-nodejs") in rw
     assert str(tmp_path / "Library" / "Caches") not in rw + agent.host_read_paths()
+
+
+async def test_claude_on_macos_gets_a_private_temp_root_per_task(tmp_path, monkeypatch) -> None:
+    """Not /tmp/claude-<uid>, which holds the user's other sessions' command outputs."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    agent = ClaudeAgent({"claude_home": str(tmp_path / "root")})
+    agent._cwd = str(tmp_path / "wd")
+    os.makedirs(agent._cwd)
+    agent._configure_workdir()
+    private = agent._env_overrides["CLAUDE_CODE_TMPDIR"]
+    assert private in agent.host_rw_paths() and os.stat(private).st_mode & 0o777 == 0o700
+    shared = ("/tmp/claude-", "/private/tmp/claude-")
+    assert not any(p.startswith(shared) for p in agent.host_rw_paths() + agent.host_read_paths())
+    assert agent.host_write_prefixes() == []
+    await agent.close()
+    assert not os.path.exists(private)
 
 
 def test_claude_config_dir_isolates_when_forced(tmp_path) -> None:

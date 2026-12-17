@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -166,6 +167,7 @@ class ClaudeAgent(_CliAgent):
         self._home_root = os.path.realpath(os.path.expanduser(raw_home))
         self._session_home: str | None = None  # this task's fresh config dir (created on demand)
         self._usage: dict[str, Any] | None = None
+        self._tmp_dir: str | None = None  # macOS: this task's CLAUDE_CODE_TMPDIR
 
     def _real_creds(self) -> str:
         return os.path.join(os.path.expanduser("~"), ".claude", ".credentials.json")
@@ -259,6 +261,8 @@ class ClaudeAgent(_CliAgent):
             json.dump(settings, handle, indent=2)
         self._configure_home()
         self._env_overrides["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+        if sys.platform == "darwin":
+            self._env_overrides["CLAUDE_CODE_TMPDIR"] = self._private_tmp()
         if self._base_url:  # an Anthropic-compatible server, e.g. llama.cpp's llama-server
             self._env_overrides |= {
                 "ANTHROPIC_BASE_URL": self._base_url,
@@ -301,6 +305,9 @@ class ClaudeAgent(_CliAgent):
         refreshed is first handed to the other credential files (see _share_credentials).
         """
         await super().close()
+        if self._tmp_dir is not None:
+            shutil.rmtree(self._tmp_dir, ignore_errors=True)
+            self._tmp_dir = None
         if self._session_home is None:
             return
         self._share_credentials()
@@ -423,19 +430,22 @@ class ClaudeAgent(_CliAgent):
             # The real home's state file (the account, every project path): claude on the real home
             # will not start a session without it. An isolated home holds its own.
             paths.append(state)
-        if sys.platform == "darwin":  # its scratch dir and its log cache
-            for path in (f"/tmp/claude-{os.getuid()}", os.path.join(home, _MAC_LOG_CACHE)):
-                os.makedirs(path, exist_ok=True)
-                paths.append(path)
+        if sys.platform == "darwin":  # its temp root and its log cache
+            log_cache = os.path.join(home, _MAC_LOG_CACHE)
+            os.makedirs(log_cache, exist_ok=True)
+            paths += [self._private_tmp(), log_cache]
         return paths
+
+    def _private_tmp(self) -> str:
+        """This task's CLI temp root on macOS. The default, /tmp/claude-<uid>, is shared with the
+        user's other Claude Code sessions and holds their scratch files and command outputs. Short,
+        because the CLI binds Unix sockets under it."""
+        if self._tmp_dir is None:
+            self._tmp_dir = os.path.realpath(tempfile.mkdtemp(prefix="cc-", dir="/tmp"))
+        return self._tmp_dir
 
     def host_egress_hosts(self) -> list[str]:
         return self._egress_hosts(["api.anthropic.com"])  # not statsig / sentry telemetry
-
-    def host_write_prefixes(self) -> list[str]:
-        if sys.platform != "darwin":
-            return []
-        return [os.path.realpath("/tmp") + "/claude-"]
 
     def _command(self, message: str) -> tuple[list[str], str | None]:
         if self._session_home is not None:  # every turn starts from the live credential
