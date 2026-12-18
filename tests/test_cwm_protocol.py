@@ -19,6 +19,7 @@ from regact.config.schema import (
 from regact.env.renderer import RawRenderer
 from regact.orchestration.task import _build_server
 from regact.problems.base import BaseProblem, register_problem
+from regact.protocols.cwm import worker as cwm_worker
 from regact.protocols.cwm.config import ExecutionConfig
 from regact.protocols.cwm.feedback import present
 from regact.protocols.cwm.limits import deadline
@@ -719,3 +720,23 @@ def test_a_worker_that_dies_at_start_reports_its_own_error(tmp_path, monkeypatch
             runtime=SandboxRuntime.NONE,
             allow_unisolated=True,
         )
+
+
+def test_a_worker_over_its_memory_limit_is_stopped_where_rlimit_as_is_unusable(
+    tmp_path, monkeypatch
+):
+    """macOS: no RLIMIT_AS, so the parent stops a worker whose footprint exceeds the limit."""
+    monkeypatch.setattr(cwm_worker, "_POLL_MEMORY", True)
+    monkeypatch.setattr(cwm_worker, "phys_footprint", lambda pid: 3 * 1024**3)  # limit: 2 GiB
+    (tmp_path / "world_model").mkdir()
+    (tmp_path / "world_model" / "model_state.py").write_text("import time\ntime.sleep(5)\n")
+    started = time.monotonic()
+    with pytest.raises(WorkerError, match="MemoryError"):
+        Worker(
+            tmp_path,
+            ExecutionConfig(),
+            deadline=deadline(30),
+            runtime=SandboxRuntime.NONE,
+            allow_unisolated=True,
+        )
+    assert time.monotonic() - started < 4
