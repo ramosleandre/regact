@@ -38,7 +38,6 @@ def test_act_plays_the_list_in_order_through_the_controller_path(make_rig, proto
     assert c.tool("RunController", {})["error_type"] == "command_unavailable"
 
 
-
 @pytest.mark.parametrize("protocol", ["vanilla", "cwm"])
 def test_the_reminder_and_the_plan_point_to_act(make_rig, protocol):  # noqa: F811
     c = make_rig(protocol, policy_programs=False)
@@ -52,6 +51,7 @@ def test_the_reminder_and_the_plan_point_to_act(make_rig, protocol):  # noqa: F8
             assert "controller" not in message.lower()
     reminder = ManagedSession(coordinator=c, tools=[]).reminder(1)
     assert "Act" in reminder and "RunController" not in reminder and "controller" not in reminder
+
 
 @pytest.mark.parametrize(
     "args, refusal",
