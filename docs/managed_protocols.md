@@ -183,7 +183,7 @@ These are repository defaults from [vanilla.yaml](../src/regact/conf/protocol/va
 | `protocol.one_command_per_tool_call` | `true` | Each agent tool call may issue one framework command of each name (one `RunController`, one reset, one `UpdateCodeWorldModel`); a repeat inside the same call, from a shell loop or a background process, is refused with an explanation and not executed. A command the framework cannot attribute to any tool call runs |
 | `protocol.execution.max_seconds_per_call` | `5` | One isolated callback/startup, including communication and serialization |
 | `protocol.execution.max_seconds_per_RunController` | `90` | Time spent in submitted code during one `RunController`: CWM and controller callbacks plus their module imports. Environment steps, the experience store and framework checks are not charged |
-| `protocol.execution.max_memory_mb` | `2048` | MiB per isolated submitted-code process |
+| `protocol.execution.max_memory_mb` | `2048` | MiB per isolated submitted-code process: its address space on Linux; on macOS, which cannot cap that, its memory footprint, checked while a call runs |
 | `protocol.feedback.max_counterexamples` | `5` | Counterexamples included in CWM feedback; shared schema, normally unused by vanilla |
 | `protocol.feedback.max_diff_items` | `6` | Structural differences displayed per comparison |
 | `protocol.feedback.max_error_chars` | `1000` | Error text length; truncation preserves beginning and end |
