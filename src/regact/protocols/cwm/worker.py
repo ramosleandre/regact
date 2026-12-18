@@ -260,7 +260,8 @@ class Worker:
 
     def _shutdown(self) -> None:
         if hasattr(self, "proc"):
-            with contextlib.suppress(ProcessLookupError):
+            # macOS answers EPERM, not ESRCH, when only zombies are left in the group.
+            with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(self.proc.pid, signal.SIGKILL)
             # A process stuck in uninterruptible I/O (shared storage) ignores SIGKILL until the
             # I/O returns; waiting on it unbounded held the coordinator for minutes.

@@ -164,18 +164,18 @@ def handle(request: dict[str, Any]) -> Any:
 
 
 if __name__ == "__main__":
-    BUNDLE = Path(sys.argv[1]).resolve()
-    if sys.argv[2] != "None":
-        memory = int(sys.argv[2]) * 1024 * 1024
-        resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (16 * 1024 * 1024, 16 * 1024 * 1024))
-    resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
-    if hasattr(resource, "RLIMIT_NPROC"):
-        resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))
-    # Mirror the agent workspace: one root, ordinary package imports, one State class.
-    sys.path.insert(0, str(BUNDLE))
     wire = sys.stdout
     try:
+        BUNDLE = Path(sys.argv[1]).resolve()
+        if sys.argv[2] != "None":
+            memory = int(sys.argv[2]) * 1024 * 1024
+            resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (16 * 1024 * 1024, 16 * 1024 * 1024))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
+        if hasattr(resource, "RLIMIT_NPROC"):
+            resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))
+        # Mirror the agent workspace: one root, ordinary package imports, one State class.
+        sys.path.insert(0, str(BUNDLE))
         with contextlib.redirect_stdout(sys.stderr):
             if len(sys.argv) < 4 or sys.argv[3] == "1":
                 load = importlib.import_module
