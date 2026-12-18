@@ -182,16 +182,18 @@ class ManagedCoordinator:
                 LogComponent.ORCHESTRATOR, "INFO", kind, phase=str(self.phase), **payload
             )
 
-    def invocation(self, name: str) -> str:
-        return f"`python framework/commands.py {name}`" if self.commands_cli else f"the `{name}` tool"
+    def invocation(self, name: str, args: str = "") -> str:
+        return f"`python framework/commands.py {name}{args}`" if self.commands_cli else f"the `{name}` tool"
 
     def phase_description(self, phase: str | None = None) -> str:
         phase = self.phase if phase is None else phase
-        text = (
-            f"Write or repair the CWM in `world_model/` and submit it with {self.invocation('UpdateCodeWorldModel')}."
-            if phase == MODELING
-            else f"Write a controller in `controller.py` and run it with {self.invocation('RunController')}."
-        )
+        if phase == MODELING:
+            text = f"Write or repair the CWM in `world_model/` and submit it with {self.invocation('UpdateCodeWorldModel')}."
+        elif self.options.policy_programs:
+            text = f"Write a controller in `controller.py` and run it with {self.invocation('RunController')}."
+        else:
+            act = self.invocation("Act", " '<actions>'")
+            text = f"Play a JSON list of actions with {act}."
         if phase == EXPLORATION and "PlanInCWM" in self.commands:
             text += f" Optionally, define a goal in `goal.py` and run {self.invocation('PlanInCWM')} first."
         return text
@@ -555,6 +557,7 @@ class ManagedCoordinator:
         return after, evidence
 
     def public_environment(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        acting = next(iter(acting_commands(self.options)))
         # Record denials even if the caller catches/suppresses the HTTP error.
         with self.lock:
             self.store.event(
@@ -570,14 +573,14 @@ class ManagedCoordinator:
                     "flagged_tool_call",
                     reason="cwm_direct_environment_access",
                     operation=op,
-                    flags=["Direct environment access is forbidden; use RunController"],
+                    flags=[f"Direct environment access is forbidden; use {acting}"],
                 )
         # Deny even during bootstrap and even when callers bypass workspace helpers.
         raise HTTPException(
             409,
             detail={
                 "code": "cwm_direct_environment_disabled",
-                "message": ("Direct environment access is unavailable; use RunController."),
+                "message": f"Direct environment access is unavailable; use {acting}.",
             },
         )
 
