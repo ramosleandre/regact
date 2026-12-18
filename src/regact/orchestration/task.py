@@ -53,7 +53,12 @@ from regact.protocols.base import ExperimentProtocol, ProtocolContext
 from regact.protocols.registry import build_protocol
 from regact.security.egress_proxy import EgressProxy
 from regact.security.netbridge import LoopbackMirror
-from regact.security.processes import MARK_VAR, MarkedProcess, guard_memory, kill_marked
+from regact.security.processes import (
+    MARK_VAR,
+    AgentProcess,
+    AgentProcesses,
+    watch_agent_processes,
+)
 from regact.security.runtime import (
     AGENT_WORKDIR,
     SandboxRuntime,
@@ -125,8 +130,10 @@ def _agent_env(agent_workdir: str, src_dir: str, agent_tmp: str, mark: str) -> d
     }
 
 
-def _memory_kill_logger(logger: RunLogger, cap_mb: int) -> Callable[[MarkedProcess, int], None]:
-    def report(process: MarkedProcess, total: int) -> None:
+def _memory_kill_logger(
+    logger: RunLogger, cap_mb: int | None
+) -> Callable[[AgentProcess, int], None]:
+    def report(process: AgentProcess, total: int) -> None:
         logger.log(
             LogComponent.ORCHESTRATOR,
             "WARNING",
@@ -618,6 +625,7 @@ async def run_task(
             )
             mark = uuid.uuid4().hex
             agent_env = _agent_env(agent_workdir, src_dir, agent_tmp, mark)
+            agent_processes = AgentProcesses(mark)
             egress: EgressProxy | None = None
             egress_hosts = agent.host_egress_hosts()
             if net_isolation and egress_hosts:
@@ -693,7 +701,7 @@ async def run_task(
                     transcript.write(SystemPrompt(agent.prompt_for_transcript(system_prompt)))
                 finally:
                     await agent.close()
-                    await asyncio.to_thread(kill_marked, mark)
+                    await asyncio.to_thread(agent_processes.kill)
                     if egress is not None:
                         await egress.close()
                     if mirror is not None:
@@ -710,7 +718,7 @@ async def run_task(
                     reason="dry_run",
                 )
                 return "dry_run"
-            memory_guard: asyncio.Task[None] | None = None
+            process_watch: asyncio.Task[None] | None = None
             try:
                 await session.prepare(stop)
                 initial_reason = (
@@ -755,10 +763,12 @@ async def run_task(
                 if continued or took_over:
                     first_message += _address_notice(previous_port, experiment.env_port)
 
-                if (cap_mb := config.limits.max_agent_memory_mb) is not None:
-                    memory_guard = asyncio.create_task(
-                        guard_memory(mark, cap_mb, _memory_kill_logger(logger, cap_mb))
+                cap_mb = config.limits.max_agent_memory_mb
+                process_watch = asyncio.create_task(
+                    watch_agent_processes(
+                        agent_processes, cap_mb, _memory_kill_logger(logger, cap_mb)
                     )
+                )
                 reason = await run_session(
                     agent,
                     experiment=experiment,
@@ -776,14 +786,14 @@ async def run_task(
                     flagging_warning_cap=config.flagging_warning_cap,
                 )
             finally:  # always release the agent subprocess + network plumbing, even on a crash
-                if memory_guard is not None:
-                    memory_guard.cancel()
+                if process_watch is not None:
+                    process_watch.cancel()
                 try:
                     await session.close()
                 finally:
                     agent.keep_session = experiment.resumable()
                     await agent.close()
-                    await asyncio.to_thread(kill_marked, mark)  # what it left running, detached too
+                    await asyncio.to_thread(agent_processes.kill)  # what it left, detached too
                     if (usage := agent.usage()) is not None:
                         experiment.agent_usage = usage
                         experiment.save(os.path.join(logs_dir, "experiment_state.json"))
