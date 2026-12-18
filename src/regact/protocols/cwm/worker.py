@@ -18,9 +18,13 @@ from typing import Any
 from regact.protocols.cwm import limits as budgets
 from regact.protocols.cwm.config import ExecutionConfig
 from regact.protocols.cwm.store import canonical
+from regact.security.processes import phys_footprint
 from regact.security.runtime import SandboxRuntime, make_wrapper, resolve
 
 _KILL_WAIT_SECONDS = 10
+# macOS cannot lower RLIMIT_AS below what a process reserves at start (hundreds of GB on arm64):
+# there the worker gets no RLIMIT_AS and its footprint is polled while a call runs.
+_POLL_MEMORY = sys.platform == "darwin"
 
 
 class WorkerError(RuntimeError):
@@ -82,7 +86,7 @@ class Worker:
                 "-B",
                 str(entry),
                 str(bundle),
-                str(config.max_memory_mb),
+                str(None if _POLL_MEMORY else config.max_memory_mb),
                 str(int(load_model)),
             ]
         )
@@ -189,6 +193,8 @@ class Worker:
         assert self.proc.stdout is not None
         while b"\n" not in self.buffer:
             if not self.selector.select(min(0.1, self._remaining(limit))):
+                if _POLL_MEMORY:
+                    self._check_memory()
                 continue
             chunk = os.read(self.proc.stdout.fileno(), 65536)
             if not chunk:
@@ -204,6 +210,12 @@ class Worker:
         if not isinstance(reply, dict):
             raise WorkerError("invalid worker response")
         return reply
+
+    def _check_memory(self) -> None:
+        cap = self.config.max_memory_mb
+        used = phys_footprint(self.proc.pid)
+        if cap is not None and used is not None and used > cap * 1024 * 1024:
+            raise WorkerError("MemoryError: the process exceeded its memory limit")
 
     def _send(self, data: bytes, limit: float) -> None:
         assert self.proc.stdin is not None

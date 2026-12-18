@@ -130,7 +130,7 @@ def _listing(needle: str) -> dict[int, ListedProcess]:
 
 def _details(process: ListedProcess) -> AgentProcess | None:
     if not sys.platform.startswith("linux"):
-        footprint = _phys_footprint(process.pid)
+        footprint = phys_footprint(process.pid)
         memory = process.rss_bytes if footprint is None else footprint
         return AgentProcess(process.pid, memory, process.command)
     try:
@@ -235,7 +235,7 @@ def _libproc() -> ctypes.CDLL:
     return ctypes.CDLL("/usr/lib/libproc.dylib")
 
 
-def _phys_footprint(pid: int) -> int | None:
+def phys_footprint(pid: int) -> int | None:
     """macOS: the memory Activity Monitor shows, compressed and swapped pages included. RSS leaves
     them out, so a runaway search on a 24 GB Mac stays under any RSS cap while it swaps 100 GB."""
     info = _RusageInfoV0()
