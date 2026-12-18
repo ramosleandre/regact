@@ -6,9 +6,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from regact.config.schema import AgentConfig, AgentName, ProblemConfig, ProtocolConfig, RunConfig
+from regact.config.schema import (
+    AgentConfig,
+    AgentName,
+    ProblemConfig,
+    ProtocolConfig,
+    RunConfig,
+)
 from regact.orchestration.task import _bootstrap_workdir
-from regact.protocols.managed.session import ManagedTool
+from regact.protocols.cwm.feedback import present
+from regact.protocols.managed.session import ManagedSession, ManagedTool
 from regact.protocols.registry import build_protocol
 from regact.tools.base import ToolContext
 from test_cwm_protocol import Problem, model
@@ -30,6 +37,21 @@ def test_act_plays_the_list_in_order_through_the_controller_path(make_rig, proto
     assert result["actions"] == [1, 1] and len(result["transition_sequence"]) == 2
     assert c.tool("RunController", {})["error_type"] == "command_unavailable"
 
+
+
+@pytest.mark.parametrize("protocol", ["vanilla", "cwm"])
+def test_the_reminder_and_the_plan_point_to_act(make_rig, protocol):  # noqa: F811
+    c = make_rig(protocol, policy_programs=False)
+    if protocol == "cwm":
+        model(c.workdir)
+        assert c.tool("UpdateCodeWorldModel", {}).get("accepted")
+        for found in (True, False):
+            plan = {"candidate_found": found, "n_actions": 3, "path": "tmp/plan.json"}
+            plan.update(achieved=True, utility=1.0, optimality_proven=True)
+            message = present("PlanInCWM", plan, c.options, c.config.limits)["message"]
+            assert "controller" not in message.lower()
+    reminder = ManagedSession(coordinator=c, tools=[]).reminder(1)
+    assert "Act" in reminder and "RunController" not in reminder and "controller" not in reminder
 
 @pytest.mark.parametrize(
     "args, refusal",

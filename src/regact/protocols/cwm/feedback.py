@@ -250,13 +250,21 @@ def present(name: str, r: dict[str, Any], c: CwmConfig, limits: LimitsConfig) ->
             else (
                 f"Planner found a plan as a {r['n_actions']}-length action list "
                 f"in the Code World Model. Saved at {r.get('path')}. "
-                "Submit an ActionListController instance using this plan "
-                "with RunController to apply it in the real environment."
+                + (
+                    "Submit an ActionListController instance using this plan "
+                    "with RunController to apply it in the real environment."
+                    if c.policy_programs
+                    else "Play these actions with Act to apply them in the real environment."
+                )
             )
             if found
             else (
                 "No path with a new predicted observation was found within this search. "
-                "Try another goal or write a controller directly."
+                + (
+                    "Try another goal or write a controller directly."
+                    if c.policy_programs
+                    else "Try another goal or choose the actions yourself."
+                )
             )
         )
         for key in ("path", "cwm_version", "elapsed_seconds", "n_states_searched"):
