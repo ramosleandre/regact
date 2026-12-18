@@ -420,9 +420,12 @@ def test_worker_cannot_read_database_or_network(rig):
     model(c.workdir)
     parser = c.workdir / "world_model/model_initial_state.py"
     parser.write_text(
-        "from pathlib import Path\nimport socket\n"
+        "import os\nfrom pathlib import Path\nimport socket\n"
         + parser.read_text()
-        + f"\nassert not Path({str(c.root / 'experience.sqlite3')!r}).exists()\n"
+        # Absent under bwrap; on macOS seatbelt lets stat through, never the data or a listing.
+        + f"\ndb = Path({str(c.root / 'experience.sqlite3')!r})\n"
+        + "for read in (db.read_bytes, lambda: os.listdir(db.parent)):\n"
+        + ' try:\n  read()\n except OSError:\n  pass\n else:\n  raise RuntimeError("run read")\n'
         + 's=socket.socket()\ns.settimeout(.1)\ntry:\n s.connect(("127.0.0.1",8030))\n'
         + 'except OSError:\n pass\nelse:\n raise RuntimeError("network reachable")\n'
     )
