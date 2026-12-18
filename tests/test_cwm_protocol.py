@@ -1,5 +1,7 @@
 import concurrent.futures
+import errno
 import json
+import os
 import time
 
 import pytest
@@ -17,9 +19,12 @@ from regact.config.schema import (
 from regact.env.renderer import RawRenderer
 from regact.orchestration.task import _build_server
 from regact.problems.base import BaseProblem, register_problem
+from regact.protocols.cwm.config import ExecutionConfig
 from regact.protocols.cwm.feedback import present
+from regact.protocols.cwm.limits import deadline
 from regact.protocols.cwm.store import ExperienceStore
 from regact.protocols.cwm.viewer import Playback
+from regact.protocols.cwm.worker import Worker, WorkerError
 from regact.protocols.registry import build_protocol
 from regact.security.runtime import SandboxRuntime, detect
 from regact.workspace.bootstrap import Workspace
@@ -695,3 +700,22 @@ def test_unisolated_workers_validate_a_model_where_no_sandbox_exists(tmp_path):
         accept(c)
     finally:
         c.close("test_finished")
+
+
+def test_a_worker_that_dies_at_start_reports_its_own_error(tmp_path, monkeypatch):
+    """macOS answers EPERM to killpg on a group of zombies; the cleanup must not mask the cause."""
+
+    def killpg(pid, sig):
+        raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    (tmp_path / "world_model").mkdir()
+    (tmp_path / "world_model" / "model_state.py").write_text("raise RuntimeError('broken')\n")
+    with pytest.raises(WorkerError, match="RuntimeError: broken"):
+        Worker(
+            tmp_path,
+            ExecutionConfig(),
+            deadline=deadline(30),
+            runtime=SandboxRuntime.NONE,
+            allow_unisolated=True,
+        )
