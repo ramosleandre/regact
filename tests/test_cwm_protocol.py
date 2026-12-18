@@ -422,7 +422,9 @@ def test_worker_cannot_read_database_or_network(rig):
     parser.write_text(
         "from pathlib import Path\nimport socket\n"
         + parser.read_text()
-        + f"\nassert not Path({str(c.root / 'experience.sqlite3')!r}).exists()\n"
+        # Absent under bwrap; on macOS seatbelt lets stat through, never the data.
+        + f"\ntry:\n Path({str(c.root / 'experience.sqlite3')!r}).read_bytes()\n"
+        + 'except OSError:\n pass\nelse:\n raise RuntimeError("database readable")\n'
         + 's=socket.socket()\ns.settimeout(.1)\ntry:\n s.connect(("127.0.0.1",8030))\n'
         + 'except OSError:\n pass\nelse:\n raise RuntimeError("network reachable")\n'
     )

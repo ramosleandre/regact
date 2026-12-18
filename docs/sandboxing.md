@@ -121,6 +121,9 @@ Isolation prevents runtime database lookup, but cannot prevent an agent copying 
 - It is a **filesystem/network allowlist**, not a kernel-attack defense (no gVisor/microVM)
   — the threat model is a cheating agent, not a kernel exploit.
 - On **macOS** the agent gets no private `/tmp` (see above); bwrap gives it one.
+- On **macOS** a sandboxed process can still `stat` any path (the profile allows file metadata
+  everywhere): it can learn that a file exists and its size, never its contents or a directory
+  listing. Under bwrap a path outside the allowlist does not exist.
 - The **policy-search evaluator** follows the run's sandbox configuration. For subprocess agents,
   its network isolation is enabled when `sandbox=true` and
   `sandbox_opts.network_isolation` is enabled (the default). Setting `sandbox=false`
