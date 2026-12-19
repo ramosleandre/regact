@@ -46,6 +46,8 @@ def test_camera_flags_forbidden_paths_and_imports() -> None:
     # precise identifiers only — these benign cases must NOT be flagged (no false positives):
     assert flag_tool_call("Bash", {"command": "ls .. && cd ../foo"}, policy) == []
     assert flag_tool_call("Bash", {"command": "python -c 'import inspect'"}, policy) == []
+    loads_own_file = "import importlib.util; importlib.util.spec_from_file_location('c', 'c.py')"
+    assert flag_tool_call("Bash", {"command": f'python -c "{loads_own_file}"'}, policy) == []
     # the legit workdir helper (named arc_agi_helper.py) must NOT trip the 'arc_agi/' rule:
     assert flag_tool_call("Bash", {"command": "cat framework/arc_agi_helper.py"}, policy) == []
 
