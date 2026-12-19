@@ -61,3 +61,11 @@ def test_a_resumed_agent_is_told_when_the_server_address_changed() -> None:
 
     assert "from http://127.0.0.1:41000 to http://127.0.0.1:41007" in _address_notice(41000, 41007)
     assert _address_notice(41000, 41000) == _address_notice(None, 41007) == ""
+
+
+def test_the_server_does_not_list_its_routes() -> None:
+    from fastapi.testclient import TestClient
+
+    http = TestClient(_server().app)
+    for path in ("/openapi.json", "/docs", "/redoc"):
+        assert http.get(path).status_code == 404, path
