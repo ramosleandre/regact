@@ -22,7 +22,8 @@ class SecurityPolicy:
 
 
 _GAME_MODULES = ("arc_agi", "arcengine", "gymnasium", "minigrid")
-_ESCAPE_MODULES = ("importlib", "ctypes")  # extend as new vectors appear
+# Not importlib: agents load their own files with it, and the sandbox already hides the games.
+_ESCAPE_MODULES = ("ctypes",)  # extend as new vectors appear
 # Framework internals the agent never needs: scoring + anti-cheat (controllers), the sandbox itself
 # (security), the grading prompt. F1 makes these absent from the agent's namespace; flagging a
 # REFERENCE to them surfaces snoop intent in the viz. (envclient is allowed, so it is not listed.)

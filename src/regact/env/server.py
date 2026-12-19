@@ -114,7 +114,8 @@ class EnvServer:
         return session.live
 
     def _build_app(self) -> FastAPI:
-        app = FastAPI(title="regact env server")
+        # The agent can reach this server: no route listing for it to explore.
+        app = FastAPI(title="regact env server", docs_url=None, redoc_url=None, openapi_url=None)
 
         @app.post("/env/{game_id}/reset")
         def reset(game_id: str, body: dict[str, Any]) -> dict[str, Any]:
