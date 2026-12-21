@@ -274,9 +274,11 @@ def test_build_alan_agent_forwards_sweep_settings(monkeypatch) -> None:
             "carry_reasoning_until_call": "true",
             "run_reasoning_closing_call": False,
             "inserted_example_bash_use": "true",
+            "bash_memory_limit_mb": "32768",
         },
     )
     assert captured["settings"]["inserted_example_bash_use"] is True
+    assert captured["settings"]["bash_memory_limit_mb"] == 32768
     assert captured["settings"]["carry_reasoning_until_call"] is True
     assert captured["settings"]["run_reasoning_closing_call"] is False
     assert captured["settings"]["compaction_threshold_percent"] == 95
@@ -296,6 +298,7 @@ def test_build_alan_agent_omits_unset_sweep_settings(monkeypatch) -> None:
     assert "empty_response_retries" not in captured.get("settings", {})
     assert "bash_timeout_ms" not in captured.get("settings", {})
     assert "carry_reasoning_until_call" not in captured.get("settings", {})
+    assert "bash_memory_limit_mb" not in captured.get("settings", {})
 
 
 def test_remote_agent_does_not_apply_unrequested_settings(monkeypatch) -> None:
