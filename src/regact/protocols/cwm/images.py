@@ -6,6 +6,7 @@ from redirecting cleanup or writes outside that directory.
 
 import os
 import shutil
+import stat
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -40,7 +41,10 @@ def clear_images(workdir: Path) -> None:
             try:
                 # Unlinks files/symlinks without following them.
                 os.unlink(name, dir_fd=folder)
-            except IsADirectoryError:
+            except (IsADirectoryError, PermissionError):
+                # Unlinking a directory raises IsADirectoryError on Linux, PermissionError on macOS.
+                if not stat.S_ISDIR(os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode):
+                    raise
                 if not shutil.rmtree.avoids_symlink_attacks:
                     raise ValueError(
                         "Safe temporary image directory cleanup is unavailable"
