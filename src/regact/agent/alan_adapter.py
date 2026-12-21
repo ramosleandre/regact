@@ -136,6 +136,7 @@ def build_alan_agent(
         ("run_reasoning_closing_call", _as_bool),
         ("carry_reasoning_until_call", _as_bool),
         ("inserted_example_bash_use", _as_bool),  # needs alancode >= 1.3.30
+        ("bash_memory_limit_mb", int),  # needs alancode >= 1.5.2
     ):
         raw = args.get(name)
         if raw is None:
