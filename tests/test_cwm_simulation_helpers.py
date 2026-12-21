@@ -2,6 +2,7 @@
 
 import json
 import os
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -120,6 +121,23 @@ def test_preview_cleanup_cannot_follow_agent_symlinks(tmp_path):
     with pytest.raises(OSError):
         save_preview(work, 1, b"wrong")
     assert protected.read_text() == "keep"
+
+
+def test_preview_cleanup_removes_a_directory_where_unlink_raises_eperm(tmp_path, monkeypatch):
+    # macOS: os.unlink on a directory raises PermissionError, not IsADirectoryError.
+    import regact.protocols.cwm.images as images
+    real_unlink = os.unlink
+    def macos_unlink(name, *, dir_fd=None):
+        if stat.S_ISDIR(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode):
+            raise PermissionError(1, "Operation not permitted", name)
+        return real_unlink(name, dir_fd=dir_fd)
+    monkeypatch.setattr(images.os, "unlink", macos_unlink)
+    work = tmp_path / "work"
+    (work / "tmp/images/nested").mkdir(parents=True)
+    (work / "tmp/images/nested/junk").write_text("temporary")
+    (work / "tmp/images/obs_id_1.png").write_bytes(b"png")
+    clear_images(work)
+    assert list((work / "tmp/images").iterdir()) == []
 
 
 def test_a_workdir_that_is_itself_a_symlink_takes_images_and_plans(tmp_path):
