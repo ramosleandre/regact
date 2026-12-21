@@ -19,6 +19,7 @@ args:
   max_output_tokens: 4096      # cap per completion — keeps small-context models (~32k) from overflowing
   memory: "off"                # no cross-run memory store
   bash_timeout_ms: null        # Bash timeout when the model passes none; null = alancode's 120000
+  bash_memory_limit_mb: null   # address-space cap (MiB) on each Bash command, Linux only; null = none
   context_window: null         # tell Alan its window (int); null = infer. Set for a local
                                # server (litellm can't fetch it offline; keep < max-model-len).
   # Alan summarizes its history once it reaches this percent (1-99) of the usable window
