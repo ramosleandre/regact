@@ -13,6 +13,7 @@ import uuid
 from regact.security import processes
 from regact.security.processes import (
     MARK_VAR,
+    AgentProcess,
     AgentProcesses,
     ListedProcess,
     agent_pids,
@@ -197,3 +198,32 @@ async def test_the_watch_kills_the_largest_agent_process_above_the_cap(monkeypat
         for process in (small, big):
             process.kill()
             process.wait()
+
+
+async def test_a_process_growing_between_listings_is_killed_before_the_next(monkeypatch) -> None:
+    monkeypatch.setattr(processes, "_WATCH_INTERVAL_S", 0.5)
+    monkeypatch.setattr(processes, "_SAMPLE_INTERVAL_S", 0.01)
+    monkeypatch.setattr(processes, "_memory", lambda pid: 200 * 2**20)
+    child = subprocess.Popen([sys.executable, "-c", _SLEEP])
+    listings: list[int] = []
+
+    class Listed:
+        def find(self) -> list[AgentProcess]:
+            listings.append(child.pid)
+            return [AgentProcess(child.pid, 0, "search.py")]
+
+    killed: list[tuple[int, int]] = []
+    watch = asyncio.create_task(
+        watch_agent_processes(Listed(), 100, lambda p, total: killed.append((p.pid, len(listings))))
+    )
+    try:
+        for _ in range(200):
+            if killed:
+                break
+            await asyncio.sleep(0.05)
+        assert killed == [(child.pid, 1)]
+        assert child.wait(timeout=5) < 0
+    finally:
+        watch.cancel()
+        child.kill()
+        child.wait()

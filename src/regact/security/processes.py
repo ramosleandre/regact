@@ -22,10 +22,11 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 MARK_VAR = "REGACT_RUN_MARK"
 _WATCH_INTERVAL_S = 2.0
+_SAMPLE_INTERVAL_S = 0.25  # between two listings, the processes found are measured again
 _KILL_PASSES = 5  # a parent killed mid-fork may leave a child the previous pass did not see
 _KILL_PASS_PAUSE_S = 0.1
 _RUSAGE_INFO_V0 = 0
@@ -108,17 +109,40 @@ async def watch_agent_processes(
     on_kill: Callable[[AgentProcess, int], None],
 ) -> None:
     """Until cancelled, list the agent's processes every few seconds. Above ``cap_mb`` summed,
-    kill the largest and report it with the sum. For hosts without a per-run cgroup (macOS)."""
+    kill the largest and report it with the sum. A script can grow by gigabytes between two
+    listings, so under a cap the processes found are measured again in between. For hosts without
+    a per-run cgroup (macOS)."""
+    found: list[AgentProcess] = []
+    listed_at = time.monotonic()
     while True:
-        await asyncio.sleep(_WATCH_INTERVAL_S)
-        found = await asyncio.to_thread(processes.find)
-        total = sum(p.memory_bytes for p in found)
-        if cap_mb is None or total <= cap_mb * 2**20:
-            continue
-        largest = max(found, key=lambda p: p.memory_bytes)
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.kill(largest.pid, signal.SIGKILL)
-        on_kill(largest, total)
+        await asyncio.sleep(_WATCH_INTERVAL_S if cap_mb is None else _SAMPLE_INTERVAL_S)
+        if time.monotonic() - listed_at >= _WATCH_INTERVAL_S:
+            found = await asyncio.to_thread(processes.find)
+            listed_at = time.monotonic()
+        elif found:
+            found = await asyncio.to_thread(_measured_again, found)
+        if cap_mb is not None:
+            found = _kill_above_cap(found, cap_mb, on_kill)
+
+
+def _kill_above_cap(
+    found: list[AgentProcess], cap_mb: int, on_kill: Callable[[AgentProcess, int], None]
+) -> list[AgentProcess]:
+    total = sum(p.memory_bytes for p in found)
+    if total <= cap_mb * 2**20:
+        return found
+    largest = max(found, key=lambda p: p.memory_bytes)
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.kill(largest.pid, signal.SIGKILL)
+    on_kill(largest, total)
+    return [p for p in found if p is not largest]
+
+
+def _measured_again(found: list[AgentProcess]) -> list[AgentProcess]:
+    """``found`` measured now, without those that exited."""
+    return [
+        replace(p, memory_bytes=memory) for p in found if (memory := _memory(p.pid)) is not None
+    ]
 
 
 def _listing(needle: str) -> dict[int, ListedProcess]:
@@ -133,18 +157,28 @@ def _details(process: ListedProcess) -> AgentProcess | None:
         footprint = phys_footprint(process.pid)
         memory = process.rss_bytes if footprint is None else footprint
         return AgentProcess(process.pid, memory, process.command)
+    memory = _memory(process.pid)
     try:
-        with open(f"/proc/{process.pid}/status", encoding="ascii", errors="replace") as handle:
-            memory = sum(
+        with open(f"/proc/{process.pid}/cmdline", "rb") as handle:
+            command = handle.read().replace(b"\0", b" ").decode(errors="replace").strip()
+    except OSError:
+        return None  # it just exited
+    return None if memory is None else AgentProcess(process.pid, memory, command)
+
+
+def _memory(pid: int) -> int | None:
+    """Resident + swapped on Linux, the physical footprint on macOS; None if it exited."""
+    if not sys.platform.startswith("linux"):
+        return phys_footprint(pid)
+    try:
+        with open(f"/proc/{pid}/status", encoding="ascii", errors="replace") as handle:
+            return sum(
                 int(line.split()[1]) * 1024
                 for line in handle
                 if line.startswith(("VmRSS:", "VmSwap:"))
             )
-        with open(f"/proc/{process.pid}/cmdline", "rb") as handle:
-            command = handle.read().replace(b"\0", b" ").decode(errors="replace").strip()
     except (OSError, ValueError, IndexError):
-        return None  # it just exited
-    return AgentProcess(process.pid, memory, command)
+        return None
 
 
 def _from_proc(needle: str) -> dict[int, ListedProcess]:
